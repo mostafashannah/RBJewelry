@@ -113,9 +113,11 @@ export type EgyptSilverPrices = { perGram999: number; perGram925: number; perGra
 let egyptCache: { prices: EgyptSilverPrices; at: number } | null = null;
 
 function rowPrice(html: string, unit: string): number | null {
-  const marker = `data-testid="prices-row" data-unit="${unit}"`;
-  const i = html.indexOf(marker);
-  if (i === -1) return null;
+  // Attribute order can vary; find the row tag for this unit.
+  const found = new RegExp(`<tr[^>]*data-testid="prices-row"[^>]*data-unit="${unit}"|<tr[^>]*data-unit="${unit}"[^>]*data-testid="prices-row"`).exec(html);
+  if (!found) return null;
+  const i = found.index;
+  const marker = found[0];
   // Only this row: stop at the next row (or the end of the table).
   const next = html.indexOf('data-testid="prices-row"', i + marker.length);
   const end = Math.min(next === -1 ? i + 4000 : next, html.indexOf("</tbody>", i) === -1 ? Infinity : html.indexOf("</tbody>", i));
@@ -141,6 +143,10 @@ export async function getEgyptSilverPrices(): Promise<EgyptSilverPrices | null> 
     if (!res.ok) throw new Error(`iSagha ${res.status}`);
     const html = await res.text();
     const p999 = rowPrice(html, "999");
+    if (p999 == null) {
+      const title = html.match(/<title>([^<]*)<\/title>/)?.[1]?.trim();
+      console.warn(`[silver] iSagha page had no 999 row: status ${res.status}, ${html.length} bytes, title "${title ?? "?"}"`);
+    }
     const p925 = rowPrice(html, "925") ?? (p999 ? Math.round(p999 * SILVER_PURITY * 100) / 100 : null);
     // Sanity range guards against a page layout change being misread
     if (!p999 || !p925 || p925 < 10 || p925 > 2000 || p925 > p999 * 1.02) {

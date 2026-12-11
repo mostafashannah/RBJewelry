@@ -3,6 +3,11 @@ import { getProductContextString } from "./product-context";
 
 let cache: { data: string; expiresAt: number } | null = null;
 
+// Call after Radwa saves stock or finance entries so her numbers are fresh.
+export function invalidateBusinessContext() {
+  cache = null;
+}
+
 type LineItemsJson = {
   customerName?: string;
   items?: { title: string; quantity: number; variantTitle?: string; sku?: string }[];

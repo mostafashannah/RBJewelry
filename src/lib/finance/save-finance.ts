@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { db } from "@/lib/db";
+import { invalidateBusinessContext } from "@/lib/ai/business-context";
 
 // Expenses and shareholder investments that Radwa drafted and a user
 // confirmed (dashboard card or "أكد" in a DM).
@@ -54,6 +55,7 @@ export async function saveFinanceEntries(entries: FinanceEntry[], addedBy: strin
       saved.push(`investment ${e.name} ${e.amount}`);
     }
   }
+  invalidateBusinessContext();
   return saved;
 }
 

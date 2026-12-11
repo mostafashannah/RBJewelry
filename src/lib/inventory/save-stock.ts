@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { db } from "@/lib/db";
+import { invalidateBusinessContext } from "@/lib/ai/business-context";
 import { CATEGORIES, MATERIALS } from "./catalog";
 import { averageStoneCost, computeItemCosts, loadCostInputs } from "./costs";
 
@@ -47,5 +48,6 @@ export async function saveStockItems(items: StockItemInput[], addedBy: string) {
       }),
     );
   }
+  invalidateBusinessContext();
   return { items: created, silverPriceUsed: Boolean(inputs.egypt925PerGramEGP ?? inputs.silverPerGramEGP) };
 }
