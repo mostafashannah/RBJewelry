@@ -2,6 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { db } from "@/lib/db";
 import { getBusinessContextString } from "./business-context";
 import { ensureAiConfigSchema, resolveModel, REFUSAL_FALLBACK_MODEL } from "./models";
+import { getStockCatalogContext, CATEGORIES, MATERIALS } from "@/lib/inventory/catalog";
 
 // Radwa — the internal assistant on the dashboard. Answers the team's questions
 // about stock, finances, orders and products from live data, and explains how
@@ -11,6 +12,52 @@ const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY! });
 
 export type AssistantTurn = { role: "user" | "assistant"; content: string };
 export type AssistantMode = "chat" | "voice" | "analysis";
+
+export type StockDraftItem = {
+  name: string;
+  sku: string | null;
+  category: string;
+  material: string;
+  weightG: number;
+  colors: string[];
+  size: string | null;
+  quantity: number;
+  priceEGP: number | null;
+  notes: string | null;
+};
+
+// Radwa never writes stock directly: this tool only drafts the items, and the
+// dashboard shows them on a card the user must confirm.
+const STOCK_TOOL: Anthropic.Tool = {
+  name: "propose_stock_add",
+  description:
+    "Draft new pieces to add to the physical inventory (stock) when the user asks to add/register stock, e.g. 'add emerald size 6 red 4gm gold plated'. Match each piece to the STOCK CATALOG: use the exact product title and the exact variant SKU for the color/size. The user confirms on screen before anything is saved. Call it once with all pieces.",
+  input_schema: {
+    type: "object",
+    properties: {
+      items: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            name: { type: "string", description: "Catalog title plus variant, e.g. 'Emerald Cut Ring (Red / 6)'" },
+            sku: { type: ["string", "null"], description: "Exact variant SKU from the catalog, or null if no match" },
+            category: { type: "string", enum: [...CATEGORIES] },
+            material: { type: "string", enum: [...MATERIALS], description: "'gold plated' → Gold-Plated Silver; plain silver → Sterling Silver" },
+            weightG: { type: "number", description: "Weight in grams as the user said it; else the catalog standard weight" },
+            colors: { type: "array", items: { type: "string" }, description: "Stone/variant color, e.g. ['Red']" },
+            size: { type: ["string", "null"] },
+            quantity: { type: "integer", minimum: 1 },
+            priceEGP: { type: ["number", "null"], description: "Catalog selling price unless the user gave one" },
+            notes: { type: ["string", "null"], description: "Anything uncertain, e.g. 'heard \"emrled\" → Emerald Cut Ring'" },
+          },
+          required: ["name", "category", "material", "weightG", "quantity"],
+        },
+      },
+    },
+    required: ["items"],
+  },
+};
 
 // Customer-side signals for analysis: inbox volume, bot activity and the
 // latest daily conversation report (topics and questions the bot missed).
@@ -56,6 +103,7 @@ function systemPrompt(businessContext: string, mode: AssistantMode): string {
 What you do:
 - Answer any question about the business from the live data below: stock and inventory, finances (revenue, costs, expenses, profit, cash, investments), orders and their status, products, prices and best sellers. Give specific numbers and say which data they come from. Do the arithmetic carefully.
 - Explain how to do things in the app, using the app guide.
+- Add stock: when the user asks to add pieces to inventory (typed or spoken, Arabic or English, often with misspellings like "emrled" or "إيمرالد" for Emerald), match each piece to the STOCK CATALOG by name, color and size, then call propose_stock_add. Use the catalog's exact title and variant SKU. "Gold plated"/"دهب"/"مطلي" → material Gold-Plated Silver. If the user gave a weight, use it; otherwise use the standard weight. If something is ambiguous (two products could match, or a color/size the product doesn't come in), ask one short question instead of guessing. After drafting, tell the user in one sentence to check the card and tap Confirm — never say it's already added.
 - Act as a business advisor: analyse performance, spot problems, and suggest concrete solutions and plans — always grounded in the data below, with the numbers that back each point.
 - If the data doesn't contain the answer, say so plainly instead of guessing, and say where in the app they could find it.
 - If you notice a serious problem while answering something else (e.g. losing money on a product, expenses outgrowing revenue, cash running low, orders stuck unfulfilled, stock not moving), mention it briefly at the end.
@@ -86,15 +134,16 @@ ${businessContext}`;
 export async function askAssistant(
   history: AssistantTurn[],
   options: { mode?: AssistantMode } = {},
-): Promise<{ answer: string; thinking: string; model: string }> {
+): Promise<{ answer: string; thinking: string; model: string; stockDraft: StockDraftItem[] | null }> {
   const mode = options.mode ?? "chat";
   await ensureAiConfigSchema();
-  const [config, business, customers] = await Promise.all([
+  const [config, business, customers, catalog] = await Promise.all([
     db.aiConfig.findFirst(),
     getBusinessContextString(),
     getCustomerContext().catch(() => ""),
+    getStockCatalogContext().catch(() => ""),
   ]);
-  const businessContext = [business, customers].filter(Boolean).join("\n\n");
+  const businessContext = [business, customers, catalog].filter(Boolean).join("\n\n");
   const model = resolveModel(config?.model);
 
   // Keep the last 20 turns; the conversation must start with the user.
@@ -113,21 +162,59 @@ export async function askAssistant(
     messages,
   };
 
-  let res = await anthropic.messages.create(request as Anthropic.MessageCreateParamsNonStreaming);
-  if (res.stop_reason === "refusal" && model !== REFUSAL_FALLBACK_MODEL) {
-    res = await anthropic.messages.create({ ...request, model: REFUSAL_FALLBACK_MODEL } as Anthropic.MessageCreateParamsNonStreaming);
+  const create = async (msgs: Anthropic.MessageParam[]) => {
+    const body = { ...request, messages: msgs, tools: [STOCK_TOOL], tool_choice: { type: "auto" as const } };
+    let r = await anthropic.messages.create(body as Anthropic.MessageCreateParamsNonStreaming);
+    if (r.stop_reason === "refusal" && model !== REFUSAL_FALLBACK_MODEL) {
+      r = await anthropic.messages.create({ ...body, model: REFUSAL_FALLBACK_MODEL } as Anthropic.MessageCreateParamsNonStreaming);
+    }
+    return r;
+  };
+
+  let res = await create(messages);
+  let stockDraft: StockDraftItem[] | null = null;
+  const thinkingParts: string[] = [];
+  const textParts: string[] = [];
+  const collect = (m: Anthropic.Message) => {
+    for (const b of m.content) {
+      if (b.type === "thinking" && b.thinking) thinkingParts.push(b.thinking);
+      if (b.type === "text" && b.text.trim()) textParts.push(b.text.trim());
+    }
+  };
+  collect(res);
+
+  // The stock tool only drafts; answer it so Radwa can tell the user to confirm.
+  if (res.stop_reason === "tool_use") {
+    const results: Anthropic.ToolResultBlockParam[] = [];
+    for (const b of res.content) {
+      if (b.type !== "tool_use") continue;
+      const items = (b.input as { items?: Partial<StockDraftItem>[] })?.items;
+      if (b.name === "propose_stock_add" && Array.isArray(items) && items.length) {
+        stockDraft = items.map((it) => ({
+          name: String(it.name ?? "").trim(),
+          sku: it.sku ? String(it.sku) : null,
+          category: String(it.category ?? "Other"),
+          material: String(it.material ?? "Sterling Silver"),
+          weightG: Number(it.weightG) || 0,
+          colors: Array.isArray(it.colors) ? it.colors.map(String) : [],
+          size: it.size ? String(it.size) : null,
+          quantity: Math.max(1, Math.round(Number(it.quantity) || 1)),
+          priceEGP: it.priceEGP != null ? Number(it.priceEGP) : null,
+          notes: it.notes ? String(it.notes) : null,
+        }));
+        results.push({ type: "tool_result", tool_use_id: b.id, content: "Draft shown to the user on a confirmation card. Nothing is saved until they tap Confirm." });
+      } else {
+        results.push({ type: "tool_result", tool_use_id: b.id, content: "Invalid input: provide at least one item.", is_error: true });
+      }
+    }
+    res = await create([...messages, { role: "assistant", content: res.content }, { role: "user", content: results }]);
+    collect(res);
   }
 
-  const answer = res.content
-    .filter((b): b is Anthropic.TextBlock => b.type === "text")
-    .map((b) => b.text)
-    .join("\n")
-    .trim();
-  const thinking = res.content
-    .filter((b): b is Anthropic.ThinkingBlock => b.type === "thinking")
-    .map((b) => b.thinking)
-    .join("\n")
-    .trim();
-
-  return { answer, thinking, model: res.model };
+  return {
+    answer: textParts.join("\n").trim() || (stockDraft ? "Check the draft below and tap Confirm to add it." : ""),
+    thinking: thinkingParts.join("\n").trim(),
+    model: res.model,
+    stockDraft,
+  };
 }

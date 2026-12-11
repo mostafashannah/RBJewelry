@@ -3,7 +3,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Loader2, Mic, Send, Square, Volume2, VolumeX } from "lucide-react";
 
-type Turn = { role: "user" | "assistant"; content: string; thinking?: string };
+type StockDraftItem = {
+  name: string; sku: string | null; category: string; material: string; weightG: number;
+  colors: string[]; size: string | null; quantity: number; priceEGP: number | null; notes: string | null;
+};
+type DraftState = "pending" | "saving" | "saved" | "cancelled" | "failed";
+type Turn = {
+  role: "user" | "assistant";
+  content: string;
+  thinking?: string;
+  draft?: StockDraftItem[];
+  draftState?: DraftState;
+  draftMsg?: string;
+};
 type Lang = "ar-EG" | "en-US";
 type Mode = "chat" | "voice" | "analysis";
 
@@ -115,7 +127,16 @@ export function RadwaAssistant() {
         });
         const data = await res.json();
         if (!res.ok || !data.answer) throw new Error(data.error ?? "No answer");
-        setTurns([...next, { role: "assistant", content: data.answer, thinking: data.thinking || undefined }]);
+        setTurns([
+          ...next,
+          {
+            role: "assistant",
+            content: data.answer,
+            thinking: data.thinking || undefined,
+            draft: Array.isArray(data.stockDraft) && data.stockDraft.length ? data.stockDraft : undefined,
+            draftState: Array.isArray(data.stockDraft) && data.stockDraft.length ? "pending" : undefined,
+          },
+        ]);
         if (viaVoice) speak(data.answer);
       } catch (e) {
         setError(e instanceof Error ? e.message : "Something went wrong");
@@ -127,6 +148,31 @@ export function RadwaAssistant() {
     },
     [busy, turns, speak],
   );
+
+  const updateTurn = (index: number, patch: Partial<Turn>) =>
+    setTurns((prev) => prev.map((t, i) => (i === index ? { ...t, ...patch } : t)));
+
+  const confirmDraft = async (index: number) => {
+    const draft = turns[index]?.draft;
+    if (!draft) return;
+    updateTurn(index, { draftState: "saving" });
+    try {
+      const res = await fetch("/api/inventory/quick-add", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: draft }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error ?? "Save failed");
+      const pieces = data.items.reduce((n: number, it: { quantity: number }) => n + it.quantity, 0);
+      updateTurn(index, {
+        draftState: "saved",
+        draftMsg: `Added ${pieces} piece${pieces === 1 ? "" : "s"} to stock ✓${data.silverPriceUsed ? "" : " (live silver price unavailable — metal cost left empty)"}`,
+      });
+    } catch (e) {
+      updateTurn(index, { draftState: "failed", draftMsg: e instanceof Error ? e.message : "Save failed" });
+    }
+  };
 
   const toggleMic = () => {
     if (listening) {
@@ -168,7 +214,7 @@ export function RadwaAssistant() {
       <div className="flex items-start justify-between mb-3 gap-2">
         <div>
           <p className="text-sm font-semibold text-zinc-900">Radwa · رضوى</p>
-          <p className="text-xs text-zinc-400">Ask about stock, finances, orders, products — or how to do anything in the app.</p>
+          <p className="text-xs text-zinc-400">Ask about stock, finances, orders, products — or say &quot;add Emerald Cut Ring red size 6, 4g, gold plated&quot;.</p>
         </div>
         {voiceSupported && (
           <button
@@ -192,6 +238,47 @@ export function RadwaAssistant() {
                 }`}
               >
                 {t.role === "assistant" ? t.content.replace(/\*\*|__|^#+\s*/gm, "") : t.content}
+                {t.draft && (
+                  <div className="mt-3 rounded-xl border border-zinc-200 bg-white p-3 text-zinc-800" dir="ltr">
+                    <p className="text-xs font-medium text-zinc-500 mb-2">Add to stock — please check</p>
+                    <div className="space-y-2">
+                      {t.draft.map((it, j) => (
+                        <div key={j} className="text-xs border-b border-zinc-100 last:border-0 pb-2 last:pb-0">
+                          <p className="text-sm font-medium">{it.quantity} × {it.name}</p>
+                          <p className="text-zinc-500">
+                            {[it.sku ?? "no SKU", it.category, it.material, `${it.weightG} g`, it.size && `size ${it.size}`, it.colors.join(", "), it.priceEGP != null && `${it.priceEGP} EGP`]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </p>
+                          {it.notes && <p className="text-amber-700 mt-0.5">{it.notes}</p>}
+                        </div>
+                      ))}
+                    </div>
+                    {t.draftState === "pending" || t.draftState === "failed" ? (
+                      <div className="flex gap-2 mt-3">
+                        <button
+                          onClick={() => confirmDraft(i)}
+                          className="flex-1 bg-zinc-900 text-white rounded-lg py-2 text-xs font-medium hover:bg-zinc-700"
+                        >
+                          Confirm · أكّد
+                        </button>
+                        <button
+                          onClick={() => updateTurn(i, { draftState: "cancelled", draftMsg: "Cancelled — nothing was added." })}
+                          className="px-3 border border-zinc-200 rounded-lg text-xs text-zinc-600 hover:bg-zinc-50"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : t.draftState === "saving" ? (
+                      <p className="text-xs text-zinc-500 mt-3 flex items-center gap-1"><Loader2 size={12} className="animate-spin" /> Saving…</p>
+                    ) : null}
+                    {t.draftMsg && (
+                      <p className={`text-xs mt-2 ${t.draftState === "saved" ? "text-emerald-700" : t.draftState === "failed" ? "text-red-600" : "text-zinc-500"}`}>
+                        {t.draftMsg}
+                      </p>
+                    )}
+                  </div>
+                )}
                 {t.role === "assistant" && (
                   <div className="flex items-center gap-3 mt-2">
                     <button

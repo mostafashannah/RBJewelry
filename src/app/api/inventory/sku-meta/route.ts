@@ -1,27 +1,12 @@
 export const dynamic = "force-dynamic";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { mainSkuWeight } from "@/lib/inventory/catalog";
 
 const CAT_PREFIX: Record<string, string> = {
   Ring: "R", Earrings: "E", Necklace: "N", Bracelet: "B",
   Set: "S", Anklet: "A", Other: "O",
 };
-
-// Fallback weights by main SKU (grams) — used when Shopify variant has no grams set
-const WEIGHT_BY_MAIN_SKU: Record<string, number> = {
-  R00001: 2.38, R00002: 5.62, R00003: 3.79, R00004: 5.36,
-  R00005: 1.60, R00006: 6.62, R00007: 2.20, R00008: 5.37,
-  R00009: 4.85, R00010: 1.22, R00011: 2.66, R00012: 2.98,
-  B00001: 6.34, B00002: 6.63, B00003: 8.29,
-  E00001: 7.79, E00002: 5.78,
-  N00001: 18.68,
-};
-
-function mainSkuWeight(sku: string | undefined): number {
-  if (!sku) return 0;
-  const m = sku.match(/^([A-Z]\d{5})/);
-  return m ? (WEIGHT_BY_MAIN_SKU[m[1]] ?? 0) : 0;
-}
 
 type RawVariant = { title?: string; sku?: string; price?: string; inventory_quantity?: number; grams?: number };
 
