@@ -46,6 +46,11 @@ function getRecognition(): Recognition | null {
   return Ctor ? new Ctor() : null;
 }
 
+const newConversationId = () =>
+  typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `c-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
 const isArabic = (text: string) => /[؀-ۿ]/.test(text);
 
 // Browser fallback voice (used only when the Azure voice isn't configured):
@@ -73,6 +78,8 @@ export function RadwaAssistant() {
   const [voiceSupported, setVoiceSupported] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const recRef = useRef<Recognition | null>(null);
+  // Groups this conversation's messages in the admin's "Radwa chats" history.
+  const conversationIdRef = useRef<string>(newConversationId());
   const listRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -165,6 +172,7 @@ export function RadwaAssistant() {
           body: JSON.stringify({
             messages: next.map(({ role, content }) => ({ role, content })),
             mode,
+            conversationId: conversationIdRef.current,
           }),
         });
         const data = await res.json();
@@ -399,7 +407,7 @@ export function RadwaAssistant() {
         </button>
       </div>
       {turns.length > 0 && (
-        <button onClick={() => { stopSpeaking(); setTurns([]); setError(null); }} className="text-[11px] text-zinc-400 hover:text-zinc-600 mt-2">
+        <button onClick={() => { stopSpeaking(); setTurns([]); setError(null); conversationIdRef.current = newConversationId(); }} className="text-[11px] text-zinc-400 hover:text-zinc-600 mt-2">
           New conversation
         </button>
       )}

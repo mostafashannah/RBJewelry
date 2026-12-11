@@ -4,7 +4,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useState, useEffect, useRef, useCallback } from "react";
 import {
   LayoutDashboard, MessageSquare, Package, ShoppingBag,
-  Wallet, Settings, ClipboardList, Boxes, LogOut, Menu, X, RefreshCw, Bot,
+  Wallet, Settings, ClipboardList, Boxes, LogOut, Menu, X, RefreshCw, Bot, Sparkles,
 } from "lucide-react";
 
 const ALL_NAV = [
@@ -16,6 +16,7 @@ const ALL_NAV = [
   { href: "/finances",   label: "Finances",    icon: Wallet,          adminOnly: false },
   { href: "/reports",    label: "Reports",     icon: ClipboardList,   adminOnly: true },
   { href: "/bot",        label: "Bot activity", icon: Bot,            adminOnly: true },
+  { href: "/radwa-chats", label: "Radwa chats", icon: Sparkles,       adminOnly: true },
   { href: "/settings",   label: "Settings",    icon: Settings,        adminOnly: true },
 ];
 

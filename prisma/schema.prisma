@@ -267,3 +267,20 @@ model DailyReport {
   @@unique([reportDate])
   @@index([createdAt])
 }
+
+// Radwa (dashboard assistant) conversations, kept per user for review.
+model AssistantMessage {
+  id             String   @id @default(cuid())
+  conversationId String
+  userId         String
+  userName       String
+  role           String
+  content        String   @db.Text
+  mode           String   @default("chat")
+  model          String?
+  stockDraft     Json?
+  createdAt      DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([conversationId])
+}

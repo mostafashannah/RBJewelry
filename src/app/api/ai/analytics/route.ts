@@ -2,6 +2,7 @@ export const dynamic = "force-dynamic";
 import { NextRequest, NextResponse } from "next/server";
 import { askAssistant } from "@/lib/ai/assistant";
 import { z } from "zod";
+import { getRequestUser, logAssistantExchange } from "@/lib/ai/assistant-log";
 
 // Radwa, the dashboard assistant. Takes the whole conversation so she can
 // follow up; `question` alone still works for older callers.
@@ -11,6 +12,7 @@ const schema = z.object({
   question: z.string().min(1).max(2000).optional(),
   voice: z.boolean().optional(),
   mode: z.enum(["chat", "voice", "analysis"]).optional(),
+  conversationId: z.string().min(6).max(64).optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -23,6 +25,22 @@ export async function POST(req: NextRequest) {
   try {
     const mode = parsed.data.mode ?? (parsed.data.voice ? "voice" : "chat");
     const result = await askAssistant(history, { mode });
+
+    // Keep a per-user record of Radwa conversations for the admin to review.
+    const user = await getRequestUser(req);
+    const question = [...history].reverse().find((t) => t.role === "user")?.content;
+    if (user && question) {
+      logAssistantExchange({
+        conversationId: parsed.data.conversationId ?? `single-${Date.now()}`,
+        user,
+        question,
+        answer: result.answer,
+        mode,
+        model: result.model,
+        stockDraft: result.stockDraft,
+      }).catch((err) => console.error("[assistant] failed to save chat:", err));
+    }
+
     return NextResponse.json(result);
   } catch (err) {
     console.error("[assistant] failed:", err);
