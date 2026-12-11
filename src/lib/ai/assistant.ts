@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import { getBusinessContextString } from "./business-context";
 import { ensureAiConfigSchema, resolveModel, REFUSAL_FALLBACK_MODEL } from "./models";
 import { getStockCatalogContext, CATEGORIES, MATERIALS } from "@/lib/inventory/catalog";
+import { getSilverQuote, SILVER_PURITY } from "@/lib/pricing/silver";
 
 // Radwa — the internal assistant on the dashboard. Answers the team's questions
 // about stock, finances, orders and products from live data, and explains how
@@ -59,6 +60,37 @@ const STOCK_TOOL: Anthropic.Tool = {
   },
 };
 
+// Today's silver price in Egypt and what the in-stock silver is worth at it.
+async function getSilverContext(): Promise<string> {
+  const [quote, stock] = await Promise.all([
+    getSilverQuote(),
+    db.inventoryItem.findMany({
+      where: { status: "IN_STOCK" },
+      select: { weightG: true, quantity: true, costEGP: true, priceEGP: true, material: true },
+    }),
+  ]);
+  const totalG = stock.reduce((s, i) => s + i.weightG * i.quantity, 0);
+  const pureG = totalG * SILVER_PURITY;
+  const costValue = stock.reduce((s, i) => s + (i.costEGP ?? 0) * i.quantity, 0);
+  const listValue = stock.reduce((s, i) => s + (i.priceEGP ?? 0) * i.quantity, 0);
+  const lines = ["=== SILVER PRICE TODAY (Egypt, EGP) ==="];
+  if (quote) {
+    lines.push(
+      `Pure silver (999): ${quote.egpPerGram999.toFixed(2)} EGP per gram · 925 sterling: ${quote.egpPerGram925.toFixed(2)} EGP per gram`,
+      `From the international spot price ${quote.spotUsdPerOz} USD/oz × today's rate ${quote.usdEgp} EGP/USD (updated ${new Date(quote.asOf).toLocaleTimeString("en-GB", { timeZone: "Africa/Cairo", hour: "2-digit", minute: "2-digit" })} Cairo time). Local shop prices can differ slightly from this.`,
+    );
+  } else {
+    lines.push("Live silver price is unavailable right now — say so if asked.");
+  }
+  lines.push(
+    `=== STOCK VALUE (live) ===`,
+    `In-stock pieces: ${stock.reduce((s, i) => s + i.quantity, 0)} · total weight ${totalG.toFixed(1)} g (${pureG.toFixed(1)} g pure silver)`,
+    quote ? `Silver metal value at today's price: ${Math.round(totalG * quote.egpPerGram925).toLocaleString()} EGP` : "",
+    `At cost: ${Math.round(costValue).toLocaleString()} EGP · At selling price: ${Math.round(listValue).toLocaleString()} EGP`,
+  );
+  return lines.filter(Boolean).join("\n");
+}
+
 // Customer-side signals for analysis: inbox volume, bot activity and the
 // latest daily conversation report (topics and questions the bot missed).
 async function getCustomerContext(): Promise<string> {
@@ -104,6 +136,7 @@ What you do:
 - Answer any question about the business from the live data below: stock and inventory, finances (revenue, costs, expenses, profit, cash, investments), orders and their status, products, prices and best sellers. Give specific numbers and say which data they come from. Do the arithmetic carefully.
 - Explain how to do things in the app, using the app guide.
 - Add stock: when the user asks to add pieces to inventory (typed or spoken, Arabic or English, often with misspellings like "emrled" or "إيمرالد" for Emerald), match each piece to the STOCK CATALOG by name, color and size, then call propose_stock_add. Use the catalog's exact title and variant SKU. "Gold plated"/"دهب"/"مطلي" → material Gold-Plated Silver. If the user gave a weight, use it; otherwise use the standard weight. If something is ambiguous (two products could match, or a color/size the product doesn't come in), ask one short question instead of guessing. After drafting, tell the user in one sentence to check the card and tap Confirm — never say it's already added.
+- Silver price: when asked "سعر الفضة" / the silver price / the 925 gram price, give today's per-gram prices from SILVER PRICE TODAY (999 and 925), and when relevant what the stock is worth at that price. Mention it's based on the international price at today's exchange rate. The USD→EGP rate there is live too — use it when asked "سعر الدولار".
 - Act as a business advisor: analyse performance, spot problems, and suggest concrete solutions and plans — always grounded in the data below, with the numbers that back each point.
 - If the data doesn't contain the answer, say so plainly instead of guessing, and say where in the app they could find it.
 - If you notice a serious problem while answering something else (e.g. losing money on a product, expenses outgrowing revenue, cash running low, orders stuck unfulfilled, stock not moving), mention it briefly at the end.
@@ -137,13 +170,14 @@ export async function askAssistant(
 ): Promise<{ answer: string; thinking: string; model: string; stockDraft: StockDraftItem[] | null }> {
   const mode = options.mode ?? "chat";
   await ensureAiConfigSchema();
-  const [config, business, customers, catalog] = await Promise.all([
+  const [config, business, silver, customers, catalog] = await Promise.all([
     db.aiConfig.findFirst(),
     getBusinessContextString(),
+    getSilverContext().catch(() => ""),
     getCustomerContext().catch(() => ""),
     getStockCatalogContext().catch(() => ""),
   ]);
-  const businessContext = [business, customers, catalog].filter(Boolean).join("\n\n");
+  const businessContext = [silver, business, customers, catalog].filter(Boolean).join("\n\n");
   const model = resolveModel(config?.model);
 
   // Keep the last 20 turns; the conversation must start with the user.
