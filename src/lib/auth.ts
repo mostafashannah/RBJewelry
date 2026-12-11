@@ -26,13 +26,6 @@ function b64url(buf: ArrayBuffer): string {
     .replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
 }
 
-function fromb64url(s: string): ArrayBuffer {
-  const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/"));
-  const arr = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-  return arr.buffer;
-}
-
 export async function signSession(user: SessionUser): Promise<string> {
   const payload = btoa(JSON.stringify({ id: user.id, role: user.role, exp: Date.now() + SESSION_TTL_MS })).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
   const key = await makeKey(["sign"]);
@@ -46,13 +39,23 @@ export async function verifySession(cookie: string): Promise<SessionUser | null>
   const payload = cookie.slice(0, dot);
   const sig = cookie.slice(dot + 1);
   try {
-    const key = await makeKey(["verify"]);
-    const valid = await crypto.subtle.verify("HMAC", key, fromb64url(sig), new TextEncoder().encode(payload));
-    if (!valid) return null;
+    // Recompute the signature and compare strings rather than calling
+    // crypto.subtle.verify(): on Node 20, verify() inside the middleware sandbox
+    // rejects the decoded signature buffer, so every session looked invalid.
+    const key = await makeKey(["sign"]);
+    const expected = b64url(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payload)));
+    if (!timingSafeEqualStr(expected, sig)) return null;
     const session = JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/"))) as SessionUser;
     if (session.exp && session.exp < Date.now()) return null;
     return session;
   } catch { return null; }
+}
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
 }
 
 export async function hashPassword(password: string): Promise<string> {
