@@ -29,8 +29,13 @@ function resolveBody(text: string | null | undefined, attachmentUrl: string | nu
 export async function POST(req: NextRequest) {
   const rawBody = Buffer.from(await req.arrayBuffer());
   const signature = req.headers.get("x-socialflow-signature");
+  console.log(`[socialflow] webhook received (${rawBody.length} bytes, signature ${signature ? "present" : "missing"})`);
 
   if (!verifySocialFlowSignature(rawBody, signature)) {
+    console.warn(
+      `[socialflow] rejected: invalid signature (key ${process.env.SOCIALFLOW_API_KEY ? "set" : "NOT set"}; ` +
+        `headers: ${Array.from(req.headers.keys()).filter((h) => h.startsWith("x-")).join(", ")})`,
+    );
     return NextResponse.json({ error: "Invalid signature" }, { status: 401 });
   }
 
@@ -50,6 +55,7 @@ export async function POST(req: NextRequest) {
   } = payload;
 
   const platform = socialFlowChannelToPlatform(channel);
+  console.log(`[socialflow] channel=${channel} customer=${customerId} thread=${Array.isArray(thread) ? thread.length : 0}`);
   if (!platform || !customerId) {
     return NextResponse.json({ error: "Unsupported channel or missing customer_id" }, { status: 400 });
   }
