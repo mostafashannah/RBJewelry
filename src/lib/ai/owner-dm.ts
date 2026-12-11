@@ -5,6 +5,15 @@ import { logAssistantExchange } from "./assistant-log";
 import { platformToSocialFlowChannel } from "@/lib/socialflow/channel";
 import { sendSocialFlowReply } from "@/lib/socialflow/send";
 import { saveStockItems, stockItemsSchema } from "@/lib/inventory/save-stock";
+import { saveFinanceEntries, financeEntriesSchema, describeFinanceEntry } from "@/lib/finance/save-finance";
+
+// Pending draft awaiting "أكد": stock pieces and/or finance entries.
+// (Older rows stored a bare array of stock items.)
+function readDraft(raw: unknown): { stock?: unknown; finance?: unknown } | null {
+  if (!raw) return null;
+  if (Array.isArray(raw)) return { stock: raw };
+  return raw as { stock?: unknown; finance?: unknown };
+}
 
 type Link = { id: string; userId: string; userName: string; pendingDraft: unknown };
 type Conv = { id: string; platform: string; externalId: string };
@@ -41,18 +50,25 @@ export async function sendOwnerMessage(conv: Conv, text: string) {
 export async function handleOwnerMessage(conv: Conv, link: Link, inbound: { id: string; body: string }) {
   const user = { id: link.userId, name: link.userName };
   try {
-    // Confirming or cancelling a stock draft from an earlier reply
-    if (link.pendingDraft && CONFIRM.test(inbound.body)) {
-      const items = stockItemsSchema.parse(link.pendingDraft);
-      const result = await saveStockItems(items, user.name);
+    // Confirming or cancelling a draft from an earlier reply
+    const draft = readDraft(link.pendingDraft);
+    if (draft && CONFIRM.test(inbound.body)) {
+      const done: string[] = [];
+      if (draft.stock) {
+        const result = await saveStockItems(stockItemsSchema.parse(draft.stock), user.name);
+        done.push(`${result.items.reduce((n, it) => n + it.quantity, 0)} قطعة للمخزن`);
+      }
+      if (draft.finance) {
+        const saved = await saveFinanceEntries(financeEntriesSchema.parse(draft.finance), user.name);
+        done.push(`${saved.length} قيد في الحسابات`);
+      }
       await db.ownerLink.update({ where: { id: link.id }, data: { pendingDraft: undefined } });
-      const pieces = result.items.reduce((n, it) => n + it.quantity, 0);
-      await sendOwnerMessage(conv, `تم ✅ اتضاف ${pieces} قطعة للمخزن.`);
+      await sendOwnerMessage(conv, `تم ✅ اتضاف ${done.join(" و")}.`);
       return;
     }
-    if (link.pendingDraft && CANCEL.test(inbound.body)) {
+    if (draft && CANCEL.test(inbound.body)) {
       await db.ownerLink.update({ where: { id: link.id }, data: { pendingDraft: undefined } });
-      await sendOwnerMessage(conv, "تمام، لغيت الإضافة ومحدش اتضاف للمخزن.");
+      await sendOwnerMessage(conv, "تمام، لغيت ومحدش اتسجل.");
       return;
     }
 
@@ -71,12 +87,16 @@ export async function handleOwnerMessage(conv: Conv, link: Link, inbound: { id: 
 
     const result = await askAssistant(history, { mode: "dm", user, conversationId: `dm-${conv.id}` });
     let reply = result.answer || "معلش، مقدرتش أرد دلوقتي. جرّب تاني.";
-    if (result.stockDraft?.length) {
-      await db.ownerLink.update({ where: { id: link.id }, data: { pendingDraft: result.stockDraft as object } });
-      const lines = result.stockDraft.map(
-        (d) => `• ${d.quantity} × ${d.name}${d.sku ? ` (${d.sku})` : ""} — ${d.weightG}g, ${d.material}`,
-      );
-      reply += `\n\n${lines.join("\n")}\n\nابعت "أكد" عشان أضيفهم، أو "الغي".`;
+    if (result.stockDraft?.length || result.financeDraft?.length) {
+      await db.ownerLink.update({
+        where: { id: link.id },
+        data: { pendingDraft: { stock: result.stockDraft ?? undefined, finance: result.financeDraft ?? undefined } as object },
+      });
+      const lines = [
+        ...(result.stockDraft ?? []).map((d) => `• ${d.quantity} × ${d.name}${d.sku ? ` (${d.sku})` : ""} — ${d.weightG}g, ${d.material}`),
+        ...(result.financeDraft ?? []).map((e) => `• ${describeFinanceEntry(e)}`),
+      ];
+      reply += `\n\n${lines.join("\n")}\n\nابعت "أكد" عشان أسجلهم، أو "الغي".`;
     }
     await sendOwnerMessage(conv, reply);
     logAssistantExchange({
@@ -86,7 +106,7 @@ export async function handleOwnerMessage(conv: Conv, link: Link, inbound: { id: 
       answer: reply,
       mode: "dm",
       model: result.model,
-      stockDraft: result.stockDraft,
+      stockDraft: result.stockDraft ?? result.financeDraft,
     }).catch(() => {});
   } catch (err) {
     console.error("[owner-dm] failed:", err);

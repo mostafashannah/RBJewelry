@@ -15,7 +15,11 @@ type Turn = {
   draft?: StockDraftItem[];
   draftState?: DraftState;
   draftMsg?: string;
+  finance?: FinanceEntry[];
 };
+type FinanceEntry =
+  | { kind: "expense"; category: string; amount: number; description?: string | null; date?: string | null }
+  | { kind: "investment"; name: string; amount: number; notes?: string | null; date?: string | null };
 type Lang = "ar-EG" | "en-US";
 type Mode = "chat" | "voice" | "analysis";
 
@@ -196,7 +200,8 @@ export function RadwaAssistant() {
             content: data.answer,
             thinking: data.thinking || undefined,
             draft: Array.isArray(data.stockDraft) && data.stockDraft.length ? data.stockDraft : undefined,
-            draftState: Array.isArray(data.stockDraft) && data.stockDraft.length ? "pending" : undefined,
+            finance: Array.isArray(data.financeDraft) && data.financeDraft.length ? data.financeDraft : undefined,
+            draftState: (data.stockDraft?.length || data.financeDraft?.length) ? "pending" : undefined,
           },
         ]);
         if (viaVoice) speak(data.answer);
@@ -215,22 +220,33 @@ export function RadwaAssistant() {
     setTurns((prev) => prev.map((t, i) => (i === index ? { ...t, ...patch } : t)));
 
   const confirmDraft = async (index: number) => {
-    const draft = turns[index]?.draft;
-    if (!draft) return;
+    const turn = turns[index];
+    if (!turn?.draft && !turn?.finance) return;
     updateTurn(index, { draftState: "saving" });
     try {
-      const res = await fetch("/api/inventory/quick-add", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ items: draft }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error ?? "Save failed");
-      const pieces = data.items.reduce((n: number, it: { quantity: number }) => n + it.quantity, 0);
-      updateTurn(index, {
-        draftState: "saved",
-        draftMsg: `Added ${pieces} piece${pieces === 1 ? "" : "s"} to stock ✓${data.silverPriceUsed ? "" : " (live silver price unavailable — metal cost left empty)"}`,
-      });
+      const msgs: string[] = [];
+      if (turn.draft) {
+        const res = await fetch("/api/inventory/quick-add", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ items: turn.draft }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error ?? "Save failed");
+        const pieces = data.items.reduce((n: number, it: { quantity: number }) => n + it.quantity, 0);
+        msgs.push(`Added ${pieces} piece${pieces === 1 ? "" : "s"} to stock ✓`);
+      }
+      if (turn.finance) {
+        const res = await fetch("/api/finances/quick-add", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ entries: turn.finance }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error ?? "Save failed");
+        msgs.push(`Recorded ${data.saved.length} finance entr${data.saved.length === 1 ? "y" : "ies"} ✓`);
+      }
+      updateTurn(index, { draftState: "saved", draftMsg: msgs.join(" · ") });
     } catch (e) {
       updateTurn(index, { draftState: "failed", draftMsg: e instanceof Error ? e.message : "Save failed" });
     }
@@ -314,11 +330,19 @@ export function RadwaAssistant() {
                 }`}
               >
                 {t.role === "assistant" ? t.content.replace(/\*\*|__|^#+\s*/gm, "") : t.content}
-                {t.draft && (
+                {(t.draft || t.finance) && (
                   <div className="mt-3 rounded-xl border border-zinc-200 bg-white p-3 text-zinc-800" dir="ltr">
-                    <p className="text-xs font-medium text-zinc-500 mb-2">Add to stock — please check</p>
+                    <p className="text-xs font-medium text-zinc-500 mb-2">{t.draft ? "Add to stock" : "Record in Finances"} — please check</p>
                     <div className="space-y-2">
-                      {t.draft.map((it, j) => (
+                      {(t.finance ?? []).map((e, j) => (
+                        <div key={`f${j}`} className="text-xs border-b border-zinc-100 last:border-0 pb-2 last:pb-0">
+                          <p className="text-sm font-medium">
+                            {e.kind === "expense" ? `Expense · ${e.category}` : `Investment · ${e.name}`}: {e.amount.toLocaleString()} EGP
+                          </p>
+                          <p className="text-zinc-500">{(e.kind === "expense" ? e.description : e.notes) || ""}{e.date ? ` · ${e.date}` : ""}</p>
+                        </div>
+                      ))}
+                      {(t.draft ?? []).map((it, j) => (
                         <div key={j} className="text-xs border-b border-zinc-100 last:border-0 pb-2 last:pb-0">
                           <p className="text-sm font-medium">{it.quantity} × {it.name}</p>
                           <p className="text-zinc-500">

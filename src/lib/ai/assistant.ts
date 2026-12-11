@@ -6,9 +6,10 @@ import { getStockCatalogContext, CATEGORIES, MATERIALS } from "@/lib/inventory/c
 import { getSilverQuote, getEgyptSilverPrices, SILVER_PURITY } from "@/lib/pricing/silver";
 import { listMemories, saveMemory, forgetMemory, recentHistory } from "./assistant-memory";
 import { createReminder, cancelReminder, remindersForUser } from "./reminders";
+import { EXPENSE_CATEGORIES, financeEntriesSchema, type FinanceEntry } from "@/lib/finance/save-finance";
 
 // Cairo local "YYYY-MM-DDTHH:mm" → Date, using Egypt's offset on that date (DST-aware).
-function cairoLocalToDate(local: string): Date | null {
+export function cairoLocalToDate(local: string): Date | null {
   const m = local.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
   if (!m) return null;
   const asUtc = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
@@ -75,6 +76,35 @@ const STOCK_TOOL: Anthropic.Tool = {
       },
     },
     required: ["items"],
+  },
+};
+
+// Drafts expenses / shareholder investments; the user confirms before saving.
+const FINANCE_TOOL: Anthropic.Tool = {
+  name: "propose_finance_entries",
+  description:
+    "Draft expenses and/or shareholder investments to record in Finances, e.g. 'add 10000 ads expense' or 'مصطفى حط 5000'. The user confirms before anything is saved. If a person paid a business expense from their own pocket, that is usually BOTH an expense and an investment by that person — if it isn't clear which they mean, ask one short question first.",
+  input_schema: {
+    type: "object",
+    properties: {
+      entries: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            kind: { type: "string", enum: ["expense", "investment"] },
+            category: { type: "string", enum: [...EXPENSE_CATEGORIES], description: "Expenses only. Ads/إعلانات → Ad Spend" },
+            name: { type: "string", description: "Investments only: who put the money in" },
+            amount: { type: "number", description: "EGP" },
+            description: { type: "string", description: "Expenses: short note" },
+            notes: { type: "string", description: "Investments: short note" },
+            date: { type: "string", description: "YYYY-MM-DD (Cairo); omit for today" },
+          },
+          required: ["kind", "amount"],
+        },
+      },
+    },
+    required: ["entries"],
   },
 };
 
@@ -201,6 +231,7 @@ ${memory}
 What you do:
 - Answer any question about the business from the live data below: stock and inventory, finances (revenue, costs, expenses, profit, cash, investments), orders and their status, products, prices and best sellers. Give specific numbers and say which data they come from. Do the arithmetic carefully.
 - Explain how to do things in the app, using the app guide.
+- Record money: when the user asks to add an expense or a shareholder investment (e.g. "add 10000 from mostafa paid as ads"), call propose_finance_entries; after drafting, tell them to confirm — never say it's saved.
 - Add stock: when the user asks to add pieces to inventory (typed or spoken, Arabic or English, often with misspellings like "emrled" or "إيمرالد" for Emerald), match each piece to the STOCK CATALOG by name, color and size, then call propose_stock_add. Use the catalog's exact title and variant SKU. "Gold plated"/"دهب"/"مطلي" → material Gold-Plated Silver. If the user gave a weight, use it; otherwise use the standard weight. If something is ambiguous (two products could match, or a color/size the product doesn't come in), ask one short question instead of guessing. After drafting, tell the user in one sentence to check the card and tap Confirm — never say it's already added.
 - Historical costs are fixed: every item's cost, profit, margin and the stock value "at cost" come from the cost recorded when it was produced. Never recalculate or reinterpret them with today's silver price (e.g. a piece produced for 1,000 EGP when silver was 100 still cost 1,000 EGP when silver is 70). Use today's silver price ONLY when the user explicitly asks what the stock is worth at today's price, or asks for the silver price itself.
 - Silver price: when asked "سعر الفضة" / the silver price / the 925 gram price, give today's per-gram prices from SILVER PRICE TODAY (999 and 925), and when relevant what the stock is worth at that price. Quote the Egyptian market price by default (it's the real local price); mention the international price only if useful. The USD→EGP rate there is live too — use it when asked "سعر الدولار".
@@ -236,7 +267,7 @@ ${businessContext}`;
 export async function askAssistant(
   history: AssistantTurn[],
   options: { mode?: AssistantMode; user?: { id: string; name: string }; conversationId?: string } = {},
-): Promise<{ answer: string; thinking: string; model: string; stockDraft: StockDraftItem[] | null }> {
+): Promise<{ answer: string; thinking: string; model: string; stockDraft: StockDraftItem[] | null; financeDraft: FinanceEntry[] | null }> {
   const mode = options.mode ?? "chat";
   const user = options.user;
   await ensureAiConfigSchema();
@@ -282,7 +313,7 @@ export async function askAssistant(
     messages,
   };
 
-  const tools = user ? [STOCK_TOOL, ...MEMORY_TOOLS] : [STOCK_TOOL];
+  const tools = user ? [STOCK_TOOL, FINANCE_TOOL, ...MEMORY_TOOLS] : [STOCK_TOOL, FINANCE_TOOL];
   const create = async (msgs: Anthropic.MessageParam[]) => {
     const body = { ...request, messages: msgs, tools, tool_choice: { type: "auto" as const } };
     let r = await anthropic.messages.create(body as Anthropic.MessageCreateParamsNonStreaming);
@@ -295,6 +326,7 @@ export async function askAssistant(
   let convo: Anthropic.MessageParam[] = messages;
   let res = await create(convo);
   let stockDraft: StockDraftItem[] | null = null;
+  let financeDraft: FinanceEntry[] | null = null;
   const thinkingParts: string[] = [];
   const textParts: string[] = [];
   const collect = (m: Anthropic.Message) => {
@@ -327,6 +359,14 @@ export async function askAssistant(
             notes: it.notes ? String(it.notes) : null,
           }));
           results.push({ type: "tool_result", tool_use_id: b.id, content: "Draft shown to the user on a confirmation card. Nothing is saved until they tap Confirm." });
+        } else if (b.name === "propose_finance_entries") {
+          const parsed = financeEntriesSchema.safeParse(input.entries);
+          if (parsed.success) {
+            financeDraft = parsed.data;
+            results.push({ type: "tool_result", tool_use_id: b.id, content: "Draft shown to the user for confirmation. Nothing is saved until they confirm." });
+          } else {
+            results.push({ type: "tool_result", tool_use_id: b.id, content: `Invalid entries: ${parsed.error.issues[0]?.message ?? "check fields"}`, is_error: true });
+          }
         } else if (b.name === "remember" && user && typeof input.fact === "string" && input.fact.trim()) {
           const saved = await saveMemory(user, input.fact, input.scope === "team" ? "team" : "personal");
           results.push({ type: "tool_result", tool_use_id: b.id, content: `Saved (id ${saved.id}).` });
@@ -357,9 +397,10 @@ export async function askAssistant(
   }
 
   return {
-    answer: textParts.join("\n").trim() || (stockDraft ? "Check the draft below and tap Confirm to add it." : ""),
+    answer: textParts.join("\n").trim() || (stockDraft || financeDraft ? "Check the draft below and tap Confirm to add it." : ""),
     thinking: thinkingParts.join("\n").trim(),
     model: res.model,
     stockDraft,
+    financeDraft,
   };
 }

@@ -8,6 +8,7 @@ import { processInboundMessage } from "@/lib/ai/agent";
 import { sendPushNotification } from "@/lib/push";
 import { findOwnerLink } from "@/lib/ai/owner-links";
 import { handleOwnerMessage } from "@/lib/ai/owner-dm";
+import { cairoLocalToDate } from "@/lib/ai/assistant";
 
 interface SocialFlowThreadEntry {
   direction: "in" | "out";
@@ -16,8 +17,9 @@ interface SocialFlowThreadEntry {
   created_at: string;
 }
 
+// SocialFlow timestamps ("2026-12-12 01:02:21") are Cairo local time.
 function parseSocialFlowDate(s: string): Date {
-  return new Date(s.replace(" ", "T") + "Z");
+  return cairoLocalToDate(s) ?? new Date();
 }
 
 // Mirrors the convention used by the direct Meta webhooks (instagram/facebook/whatsapp routes):
