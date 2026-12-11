@@ -164,7 +164,7 @@ function TeamSection() {
           <div className="flex items-center justify-between py-3 border-b border-zinc-50">
             <div className="min-w-0">
               <p className="text-sm font-medium text-zinc-900">Admin</p>
-              <p className="text-xs text-zinc-400">Password login (ADMIN_PASSWORD)</p>
+              <p className="text-xs text-zinc-400">Owner login (ADMIN_EMAIL)</p>
             </div>
             <span className="text-xs bg-zinc-900 text-white px-2 py-0.5 rounded-full shrink-0">Full Access</span>
           </div>

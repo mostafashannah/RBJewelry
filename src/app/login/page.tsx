@@ -13,13 +13,18 @@ export default function LoginPage() {
     const form = e.currentTarget as HTMLFormElement;
     const pwdInput = form.querySelector<HTMLInputElement>('input[type="password"]');
     const actualPassword = pwdInput?.value || password;
-    if (!actualPassword) return;
+    const emailInput = form.querySelector<HTMLInputElement>('input[type="email"]');
+    const actualEmail = (emailInput?.value || email).trim();
+    if (!actualEmail || !actualPassword) {
+      setError("Enter your email and password");
+      return;
+    }
     setLoading(true);
     setError("");
     const res = await fetch("/api/auth/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email: email.trim() || undefined, password: actualPassword }),
+      body: JSON.stringify({ email: actualEmail, password: actualPassword }),
     });
     const data = await res.json();
     if (res.ok) {
@@ -44,13 +49,15 @@ export default function LoginPage() {
         <form onSubmit={submit} className="space-y-3">
           <div>
             <label className="text-xs font-medium text-zinc-500 block mb-1">
-              Email <span className="text-zinc-300">(staff only — leave blank for admin)</span>
+              Email
             </label>
             <input
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="you@example.com"
+              autoComplete="username"
+              required
               className="w-full border border-zinc-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-zinc-400"
             />
           </div>
@@ -63,7 +70,7 @@ export default function LoginPage() {
               onInput={(e) => setPassword((e.target as HTMLInputElement).value)}
               placeholder="Enter password"
               autoComplete="current-password"
-              autoFocus
+              required
               className="w-full border border-zinc-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-zinc-400"
             />
           </div>
@@ -77,35 +84,6 @@ export default function LoginPage() {
           </button>
         </form>
 
-        <div className="mt-4 pt-4 border-t border-zinc-100">
-          <button
-            onClick={async () => {
-              setLoading(true);
-              try {
-                const res = await fetch("/api/auth/login", {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ password: "demo" }),
-                });
-                const data = await res.json();
-                if (res.ok) {
-                  window.location.href = "/inventory";
-                } else {
-                  setError(data.error ?? "Demo unavailable");
-                  setLoading(false);
-                }
-              } catch {
-                setError("Network error — try again");
-                setLoading(false);
-              }
-            }}
-            disabled={loading}
-            className="w-full border border-zinc-200 text-zinc-500 rounded-xl py-2.5 text-sm hover:bg-zinc-50 disabled:opacity-40 transition-colors"
-          >
-            👁 View as Demo
-          </button>
-          <p className="text-center text-[10px] text-zinc-400 mt-2">Read-only · Inventory & Finances only · 2h session</p>
-        </div>
       </div>
     </div>
   );

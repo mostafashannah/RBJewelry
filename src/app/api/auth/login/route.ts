@@ -12,31 +12,32 @@ const COOKIE_OPTS = {
 };
 
 export async function POST(req: NextRequest) {
-  const { email, password } = await req.json();
+  const { email: rawEmail, password } = await req.json().catch(() => ({}));
+  const email = typeof rawEmail === "string" ? rawEmail.toLowerCase().trim() : "";
 
-  if (!password) {
-    return NextResponse.json({ error: "Password required" }, { status: 400 });
+  if (!email || !password) {
+    return NextResponse.json({ error: "Email and password required" }, { status: 400 });
   }
 
-  // Staff login — email + password against DB
-  if (email) {
-    const user = await db.user.findUnique({ where: { email: email.toLowerCase().trim() } });
-    if (!user) return NextResponse.json({ error: "Invalid credentials" }, { status: 401 });
-    const ok = await verifyPassword(password, user.passwordHash);
-    if (!ok) return NextResponse.json({ error: "Invalid credentials" }, { status: 401 });
-    const token = await signSession({ id: user.id, role: user.role });
-    const res = NextResponse.json({ ok: true, role: user.role });
+  // Owner account — configured via ADMIN_EMAIL / ADMIN_PASSWORD on the server.
+  const adminEmail = process.env.ADMIN_EMAIL?.toLowerCase().trim();
+  if (adminEmail && email === adminEmail) {
+    if (!process.env.ADMIN_PASSWORD || password !== process.env.ADMIN_PASSWORD) {
+      return NextResponse.json({ error: "Invalid email or password" }, { status: 401 });
+    }
+    const token = await signSession({ id: "admin", role: "ADMIN" });
+    const res = NextResponse.json({ ok: true, role: "ADMIN" });
     res.cookies.set("rb_session", token, COOKIE_OPTS);
     return res;
   }
 
-  // Admin login — password-only (ADMIN_PASSWORD env var)
-  if (!process.env.ADMIN_PASSWORD || password !== process.env.ADMIN_PASSWORD) {
-    return NextResponse.json({ error: "Invalid password" }, { status: 401 });
+  // Staff accounts — stored in the database (managed from Settings → Users).
+  const user = await db.user.findUnique({ where: { email } });
+  if (!user || !(await verifyPassword(password, user.passwordHash))) {
+    return NextResponse.json({ error: "Invalid email or password" }, { status: 401 });
   }
-  const res = NextResponse.json({ ok: true, role: "ADMIN" });
-  // Signed session token — never put the password itself in the cookie.
-  const token = await signSession({ id: "admin", role: "ADMIN" });
+  const token = await signSession({ id: user.id, role: user.role });
+  const res = NextResponse.json({ ok: true, role: user.role });
   res.cookies.set("rb_session", token, COOKIE_OPTS);
   return res;
 }
