@@ -86,7 +86,16 @@ export async function syncProductsToCache() {
   for (const p of products) {
     const priceMin = Math.min(...p.variants.map((v) => parseFloat(v.price)));
     const priceMax = Math.max(...p.variants.map((v) => parseFloat(v.price)));
-    const available = p.variants.some((v) => v.inventory_quantity > 0);
+    // A store that doesn't track stock reports 0 for every variant, so stock
+    // count alone made everything look sold out. Use Shopify's own availability
+    // (untracked stock / "continue selling" count as available), and treat
+    // draft/archived products as unavailable.
+    const available =
+      p.status === "active" &&
+      p.variants.some((v) =>
+        v.available_for_sale ??
+        (v.inventory_tracked === false || v.inventory_policy === "continue" || v.inventory_quantity > 0),
+      );
     const description = p.body_html ? stripHtml(p.body_html).slice(0, 800) : "";
 
     await db.shopifyProductCache.upsert({

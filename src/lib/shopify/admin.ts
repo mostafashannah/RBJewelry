@@ -80,7 +80,9 @@ const PRODUCTS_QUERY = `
                 compareAtPrice
                 sku
                 inventoryQuantity
-                inventoryItem { id }
+                availableForSale
+                inventoryPolicy
+                inventoryItem { id tracked }
                 image { url altText }
                 selectedOptions { name value }
               }
@@ -97,7 +99,8 @@ const PRODUCTS_QUERY = `
 
 type GQLVariantNode = {
   id: string; title: string; price: string; compareAtPrice?: string | null;
-  sku: string; inventoryQuantity: number; inventoryItem: { id: string };
+  sku: string; inventoryQuantity: number; availableForSale?: boolean; inventoryPolicy?: string;
+  inventoryItem: { id: string; tracked?: boolean };
   image?: { url: string; altText: string | null } | null;
   selectedOptions?: { name: string; value: string }[];
 };
@@ -131,6 +134,9 @@ export async function getProducts(limit = 50, afterCursor?: string): Promise<{ p
       compare_at_price: v.compareAtPrice ?? null,
       sku: v.sku,
       inventory_quantity: v.inventoryQuantity,
+      available_for_sale: v.availableForSale,
+      inventory_tracked: v.inventoryItem.tracked,
+      inventory_policy: v.inventoryPolicy?.toLowerCase(),
       inventory_item_id: parseInt(v.inventoryItem.id.replace("gid://shopify/InventoryItem/", "")),
       image: v.image ? { src: v.image.url, alt: v.image.altText } : null,
       selectedOptions: v.selectedOptions ?? [],
@@ -867,6 +873,10 @@ export interface ShopifyVariant {
   compare_at_price?: string | null;
   sku: string;
   inventory_quantity: number;
+  /** Shopify's own verdict: accounts for untracked stock and "continue selling when out of stock". */
+  available_for_sale?: boolean;
+  inventory_tracked?: boolean;
+  inventory_policy?: string;
   inventory_item_id: number;
   image?: { src: string; alt: string | null } | null;
   selectedOptions?: { name: string; value: string }[];

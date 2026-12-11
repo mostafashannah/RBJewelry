@@ -6,6 +6,7 @@ type RawVariant = {
   title?: string;
   sku?: string;
   inventory_quantity?: number;
+  inventory_tracked?: boolean;
   node?: { title?: string; sku?: string; inventoryQuantity?: number };
 };
 type RawProduct = {
@@ -39,7 +40,12 @@ export async function GET() {
         ...p,
         rawJson: {
           productType: raw.productType ?? raw.product_type,
-          variants: list.map((v) => ({ title: v.title, sku: v.sku, inventory_quantity: v.inventory_quantity })),
+          variants: list.map((v) => ({
+            title: v.title,
+            sku: v.sku,
+            inventory_quantity: v.inventory_quantity,
+            inventory_tracked: (v as RawVariant).inventory_tracked,
+          })),
         },
       };
     });

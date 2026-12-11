@@ -10,6 +10,7 @@ interface ShopifyVariantRaw {
   sku?: string;
   price?: string;
   inventory_quantity?: number;
+  inventory_tracked?: boolean;
 }
 
 interface Product {
@@ -52,13 +53,15 @@ const SORTS: { key: SortBy; label: string }[] = [
   { key: "most_viewed",  label: "Most Viewed"   },
 ];
 
+// When Shopify isn't tracking stock, its quantities are leftovers (often 0 or
+// negative) and mean nothing — report 0 so the UI falls back to "Available".
 function getVariants(raw: Product["rawJson"]): { title: string; sku: string; qty: number }[] {
   const rawVariants = raw?.variants;
   if (Array.isArray(rawVariants)) {
     return (rawVariants as ShopifyVariantRaw[]).map((v) => ({
       title: v.title ?? "",
       sku: v.sku ?? "",
-      qty: v.inventory_quantity ?? 0,
+      qty: v.inventory_tracked === false ? 0 : Math.max(0, v.inventory_quantity ?? 0),
     }));
   }
   return ((rawVariants as { edges?: { node?: { inventoryQuantity?: number; sku?: string; title?: string } }[] })?.edges ?? []).map((e) => ({
