@@ -284,3 +284,15 @@ model AssistantMessage {
   @@index([userId, createdAt])
   @@index([conversationId])
 }
+
+// Things Radwa was asked to remember — personal (one user) or team-wide.
+model AssistantMemory {
+  id        String   @id @default(cuid())
+  userId    String?
+  userName  String?
+  scope     String   @default("personal")
+  content   String   @db.Text
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}

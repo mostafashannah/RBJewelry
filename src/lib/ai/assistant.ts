@@ -4,6 +4,7 @@ import { getBusinessContextString } from "./business-context";
 import { ensureAiConfigSchema, resolveModel, REFUSAL_FALLBACK_MODEL } from "./models";
 import { getStockCatalogContext, CATEGORIES, MATERIALS } from "@/lib/inventory/catalog";
 import { getSilverQuote, getEgyptSilverPrices, SILVER_PURITY } from "@/lib/pricing/silver";
+import { listMemories, saveMemory, forgetMemory, recentHistory } from "./assistant-memory";
 
 // Radwa — the internal assistant on the dashboard. Answers the team's questions
 // about stock, finances, orders and products from live data, and explains how
@@ -59,6 +60,27 @@ const STOCK_TOOL: Anthropic.Tool = {
     required: ["items"],
   },
 };
+
+const MEMORY_TOOLS: Anthropic.Tool[] = [
+  {
+    name: "remember",
+    description:
+      "Save something to long-term memory so you know it in future conversations: preferences, facts about the business, people, suppliers, decisions, or anything the user asks you to remember. Use scope 'personal' for things about this user (their preferences, their tasks) and 'team' for business facts everyone should know. Don't save trivial chit-chat or data that's already in the live business data.",
+    input_schema: {
+      type: "object",
+      properties: {
+        fact: { type: "string", description: "One self-contained sentence, e.g. 'Mostafa prefers answers in English.'" },
+        scope: { type: "string", enum: ["personal", "team"] },
+      },
+      required: ["fact", "scope"],
+    },
+  },
+  {
+    name: "forget",
+    description: "Delete a saved memory when the user asks you to forget it or it is no longer true. Use the memory id shown in YOUR MEMORY.",
+    input_schema: { type: "object", properties: { memory_id: { type: "string" } }, required: ["memory_id"] },
+  },
+];
 
 // Today's silver price in Egypt and what the in-stock silver is worth at it.
 async function getSilverContext(): Promise<string> {
@@ -132,10 +154,14 @@ const APP_GUIDE = `HOW THE RB JEWELRY APP WORKS (use this to answer "how do I…
 - Settings (/settings): AI bot on/off, which platforms it answers, the AI model, the bot's personality prompt, staff users (admin or limited access), and API connections.
 - Login: everyone signs in with email + password. Limited staff only see Inventory, Finances, Orders, Products and Overview.`;
 
-function systemPrompt(businessContext: string, mode: AssistantMode): string {
+function systemPrompt(businessContext: string, mode: AssistantMode, who: string, memory: string): string {
   const voice = mode === "voice";
   const today = new Date().toLocaleDateString("en-GB", { timeZone: "Africa/Cairo", dateStyle: "full" });
   return `You are Radwa (رضوى), the internal assistant for the RB Jewelry team — an Egyptian handmade sterling silver jewelry brand. You talk to the owner and staff, not customers.
+
+You are talking to: ${who}. Call them by their name naturally (not in every sentence). If that's a generic label like "Admin" or "Staff" and YOUR MEMORY doesn't say what to call them, ask once what you should call them and remember it (personal); from then on use that name.
+
+${memory}
 
 What you do:
 - Answer any question about the business from the live data below: stock and inventory, finances (revenue, costs, expenses, profit, cash, investments), orders and their status, products, prices and best sellers. Give specific numbers and say which data they come from. Do the arithmetic carefully.
@@ -172,17 +198,28 @@ ${businessContext}`;
 
 export async function askAssistant(
   history: AssistantTurn[],
-  options: { mode?: AssistantMode } = {},
+  options: { mode?: AssistantMode; user?: { id: string; name: string }; conversationId?: string } = {},
 ): Promise<{ answer: string; thinking: string; model: string; stockDraft: StockDraftItem[] | null }> {
   const mode = options.mode ?? "chat";
+  const user = options.user;
   await ensureAiConfigSchema();
-  const [config, business, silver, customers, catalog] = await Promise.all([
+  const [config, business, silver, customers, catalog, memories, past] = await Promise.all([
     db.aiConfig.findFirst(),
     getBusinessContextString(),
     getSilverContext().catch(() => ""),
     getCustomerContext().catch(() => ""),
     getStockCatalogContext().catch(() => ""),
+    user ? listMemories(user.id).catch(() => []) : Promise.resolve([]),
+    user ? recentHistory(user.id, options.conversationId).catch(() => "") : Promise.resolve(""),
   ]);
+  const memoryBlock = [
+    "YOUR MEMORY (things you were told to remember — trust these; use the id to forget one):",
+    memories.length
+      ? memories.map((m) => `- [${m.id}] (${m.scope === "team" ? "team" : "personal"}${m.userName ? `, from ${m.userName}` : ""}) ${m.content}`).join("\n")
+      : "- (nothing saved yet)",
+    past ? `\nYOUR EARLIER CONVERSATIONS WITH THEM (most recent last):\n${past}` : "",
+    `\nWhen they share something worth keeping (a preference, a business fact, a decision, a name) or say "remember…"/"افتكري…", call remember. When they say "forget…"/"انسي…", call forget. Briefly confirm what you saved.`,
+  ].join("\n");
   const businessContext = [silver, business, customers, catalog].filter(Boolean).join("\n\n");
   const model = resolveModel(config?.model);
 
@@ -198,12 +235,13 @@ export async function askAssistant(
     thinking: { type: "adaptive" as const, display: "summarized" as const },
     // Quick spoken answers stay fast; full analyses get deeper reasoning.
     output_config: { effort: (mode === "voice" ? "low" : mode === "analysis" ? "high" : "medium") as "low" | "medium" | "high" },
-    system: systemPrompt(businessContext, mode),
+    system: systemPrompt(businessContext, mode, user?.name ?? "a team member", memoryBlock),
     messages,
   };
 
+  const tools = user ? [STOCK_TOOL, ...MEMORY_TOOLS] : [STOCK_TOOL];
   const create = async (msgs: Anthropic.MessageParam[]) => {
-    const body = { ...request, messages: msgs, tools: [STOCK_TOOL], tool_choice: { type: "auto" as const } };
+    const body = { ...request, messages: msgs, tools, tool_choice: { type: "auto" as const } };
     let r = await anthropic.messages.create(body as Anthropic.MessageCreateParamsNonStreaming);
     if (r.stop_reason === "refusal" && model !== REFUSAL_FALLBACK_MODEL) {
       r = await anthropic.messages.create({ ...body, model: REFUSAL_FALLBACK_MODEL } as Anthropic.MessageCreateParamsNonStreaming);
@@ -211,7 +249,8 @@ export async function askAssistant(
     return r;
   };
 
-  let res = await create(messages);
+  let convo: Anthropic.MessageParam[] = messages;
+  let res = await create(convo);
   let stockDraft: StockDraftItem[] | null = null;
   const thinkingParts: string[] = [];
   const textParts: string[] = [];
@@ -223,31 +262,43 @@ export async function askAssistant(
   };
   collect(res);
 
-  // The stock tool only drafts; answer it so Radwa can tell the user to confirm.
-  if (res.stop_reason === "tool_use") {
+  // Tools: the stock tool only drafts (the user confirms on screen); memory
+  // tools save/delete notes. A few rounds at most.
+  for (let round = 0; round < 3 && res.stop_reason === "tool_use"; round++) {
     const results: Anthropic.ToolResultBlockParam[] = [];
     for (const b of res.content) {
       if (b.type !== "tool_use") continue;
-      const items = (b.input as { items?: Partial<StockDraftItem>[] })?.items;
-      if (b.name === "propose_stock_add" && Array.isArray(items) && items.length) {
-        stockDraft = items.map((it) => ({
-          name: String(it.name ?? "").trim(),
-          sku: it.sku ? String(it.sku) : null,
-          category: String(it.category ?? "Other"),
-          material: String(it.material ?? "Sterling Silver"),
-          weightG: Number(it.weightG) || 0,
-          colors: Array.isArray(it.colors) ? it.colors.map(String) : [],
-          size: it.size ? String(it.size) : null,
-          quantity: Math.max(1, Math.round(Number(it.quantity) || 1)),
-          priceEGP: it.priceEGP != null ? Number(it.priceEGP) : null,
-          notes: it.notes ? String(it.notes) : null,
-        }));
-        results.push({ type: "tool_result", tool_use_id: b.id, content: "Draft shown to the user on a confirmation card. Nothing is saved until they tap Confirm." });
-      } else {
-        results.push({ type: "tool_result", tool_use_id: b.id, content: "Invalid input: provide at least one item.", is_error: true });
+      const input = b.input as Record<string, unknown>;
+      try {
+        if (b.name === "propose_stock_add" && Array.isArray(input.items) && input.items.length) {
+          stockDraft = (input.items as Partial<StockDraftItem>[]).map((it) => ({
+            name: String(it.name ?? "").trim(),
+            sku: it.sku ? String(it.sku) : null,
+            category: String(it.category ?? "Other"),
+            material: String(it.material ?? "Sterling Silver"),
+            weightG: Number(it.weightG) || 0,
+            colors: Array.isArray(it.colors) ? it.colors.map(String) : [],
+            size: it.size ? String(it.size) : null,
+            quantity: Math.max(1, Math.round(Number(it.quantity) || 1)),
+            priceEGP: it.priceEGP != null ? Number(it.priceEGP) : null,
+            notes: it.notes ? String(it.notes) : null,
+          }));
+          results.push({ type: "tool_result", tool_use_id: b.id, content: "Draft shown to the user on a confirmation card. Nothing is saved until they tap Confirm." });
+        } else if (b.name === "remember" && user && typeof input.fact === "string" && input.fact.trim()) {
+          const saved = await saveMemory(user, input.fact, input.scope === "team" ? "team" : "personal");
+          results.push({ type: "tool_result", tool_use_id: b.id, content: `Saved (id ${saved.id}).` });
+        } else if (b.name === "forget" && user && typeof input.memory_id === "string") {
+          const ok = await forgetMemory(user, input.memory_id);
+          results.push({ type: "tool_result", tool_use_id: b.id, content: ok ? "Deleted." : "Not found, or it's someone else's personal memory." });
+        } else {
+          results.push({ type: "tool_result", tool_use_id: b.id, content: "Invalid input.", is_error: true });
+        }
+      } catch (err) {
+        results.push({ type: "tool_result", tool_use_id: b.id, content: `Failed: ${err instanceof Error ? err.message : err}`, is_error: true });
       }
     }
-    res = await create([...messages, { role: "assistant", content: res.content }, { role: "user", content: results }]);
+    convo = [...convo, { role: "assistant", content: res.content }, { role: "user", content: results }];
+    res = await create(convo);
     collect(res);
   }
 

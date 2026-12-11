@@ -24,10 +24,14 @@ export async function POST(req: NextRequest) {
 
   try {
     const mode = parsed.data.mode ?? (parsed.data.voice ? "voice" : "chat");
-    const result = await askAssistant(history, { mode });
+    const user = await getRequestUser(req);
+    const result = await askAssistant(history, {
+      mode,
+      user: user ?? undefined,
+      conversationId: parsed.data.conversationId,
+    });
 
     // Keep a per-user record of Radwa conversations for the admin to review.
-    const user = await getRequestUser(req);
     const question = [...history].reverse().find((t) => t.role === "user")?.content;
     if (user && question) {
       logAssistantExchange({
