@@ -14,8 +14,10 @@ export async function POST(req: NextRequest) {
   const mediaType = (file.type || "image/jpeg") as "image/jpeg" | "image/png" | "image/webp";
 
   const response = await anthropic.messages.create({
-    model: "claude-sonnet-4-6",
-    max_tokens: 300,
+    model: "claude-sonnet-5-5",
+    // Thinking tokens count toward max_tokens on current models — leave room.
+    max_tokens: 4000,
+    output_config: { effort: "low" },
     messages: [
       {
         role: "user",
@@ -44,7 +46,7 @@ Use null for fields you cannot see. Use [] for colors if none visible. No extra 
     ],
   });
 
-  const text = response.content[0].type === "text" ? response.content[0].text.trim() : "";
+  const text = response.content.find((b) => b.type === "text")?.text.trim() ?? "";
 
   try {
     const jsonMatch = text.match(/\{[\s\S]*\}/);

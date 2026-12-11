@@ -107,6 +107,7 @@ model AiConfig {
   platforms        Platform[]
   maxTokens        Int        @default(400)
   temperature      Float      @default(0.7)
+  model            String     @default("claude-sonnet-5-5")
   updatedAt        DateTime   @updatedAt
   createdAt        DateTime   @default(now())
 }

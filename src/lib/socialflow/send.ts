@@ -32,8 +32,14 @@ export async function sendSocialFlowReply(params: {
     body: JSON.stringify(body),
   });
 
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(`SocialFlow reply failed (${res.status}): ${text}`);
+  // SocialFlow can answer 200 while the send failed on its side (e.g. an expired
+  // Meta token), so log what it said and treat an error in the body as a failure.
+  const text = await res.text().catch(() => "");
+  console.log(`[socialflow] reply ${params.channel} -> HTTP ${res.status}: ${text.slice(0, 300)}`);
+  let parsed: unknown = null;
+  try { parsed = JSON.parse(text); } catch { /* not JSON */ }
+  const b = parsed as { ok?: boolean; success?: boolean; error?: unknown } | null;
+  if (!res.ok || (b && (b.error || b.ok === false || b.success === false))) {
+    throw new Error(`SocialFlow reply failed (${res.status}): ${text.slice(0, 500)}`);
   }
 }

@@ -109,8 +109,10 @@ ${convoText.slice(0, 15000)}`;
 
   try {
     const res = await anthropic.messages.create({
-      model: "claude-sonnet-4-6",
-      max_tokens: 1500,
+      model: "claude-sonnet-5-5",
+      // Thinking tokens count toward max_tokens on current models — leave room.
+      max_tokens: 4000,
+      output_config: { effort: "low" },
       messages: [{ role: "user", content: analysisPrompt }],
     });
     const text = res.content.find((b) => b.type === "text")?.text ?? "{}";

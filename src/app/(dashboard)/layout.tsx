@@ -3,8 +3,8 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState, useEffect, useRef, useCallback } from "react";
 import {
-  LayoutDashboard, MessageSquare, Package, ShoppingBag, BarChart2,
-  Megaphone, Wallet, Settings, ClipboardList, Boxes, LogOut, Menu, X, RefreshCw, Bot,
+  LayoutDashboard, MessageSquare, Package, ShoppingBag,
+  Wallet, Settings, ClipboardList, Boxes, LogOut, Menu, X, RefreshCw, Bot,
 } from "lucide-react";
 
 const ALL_NAV = [
@@ -13,8 +13,6 @@ const ALL_NAV = [
   { href: "/products",   label: "Products",    icon: Package,         adminOnly: true },
   { href: "/inventory",  label: "Inventory",   icon: Boxes,           adminOnly: false },
   { href: "/orders",     label: "Orders",      icon: ShoppingBag,     adminOnly: true },
-  { href: "/ads",        label: "Ads",         icon: Megaphone,       adminOnly: true },
-  { href: "/analytics",  label: "Analytics",   icon: BarChart2,       adminOnly: true },
   { href: "/finances",   label: "Finances",    icon: Wallet,          adminOnly: false },
   { href: "/reports",    label: "Reports",     icon: ClipboardList,   adminOnly: true },
   { href: "/bot",        label: "Bot activity", icon: Bot,            adminOnly: true },

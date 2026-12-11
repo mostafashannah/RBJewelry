@@ -3,8 +3,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { Platform } from "@prisma/client";
 import { z } from "zod";
+import { AI_MODELS, ensureAiConfigSchema } from "@/lib/ai/models";
 
 export async function GET() {
+  // Model list travels with the config so the Settings picker stays in sync.
+  await ensureAiConfigSchema();
   let config = await db.aiConfig.findFirst();
   if (!config) {
     config = await db.aiConfig.create({
@@ -17,7 +20,7 @@ export async function GET() {
       },
     });
   }
-  return NextResponse.json(config);
+  return NextResponse.json({ ...config, availableModels: AI_MODELS });
 }
 
 const schema = z.object({
@@ -26,6 +29,7 @@ const schema = z.object({
   platforms: z.array(z.nativeEnum(Platform)).optional(),
   maxTokens: z.number().int().min(100).max(1000).optional(),
   temperature: z.number().min(0).max(1).optional(),
+  model: z.enum(AI_MODELS.map((m) => m.id) as [string, ...string[]]).optional(),
 });
 
 export async function PUT(req: NextRequest) {
@@ -33,6 +37,7 @@ export async function PUT(req: NextRequest) {
   const parsed = schema.safeParse(body);
   if (!parsed.success) return NextResponse.json({ error: "Invalid body" }, { status: 400 });
 
+  await ensureAiConfigSchema();
   const existing = await db.aiConfig.findFirst();
   if (existing) {
     const updated = await db.aiConfig.update({ where: { id: existing.id }, data: parsed.data });

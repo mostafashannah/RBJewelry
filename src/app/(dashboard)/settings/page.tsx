@@ -210,6 +210,8 @@ interface AiConfig {
   platforms: string[];
   maxTokens: number;
   temperature: number;
+  model?: string;
+  availableModels?: { id: string; label: string; note: string }[];
 }
 
 // ── Connections ──────────────────────────────────────────────────────────────
@@ -526,39 +528,28 @@ export default function SettingsPage() {
           </div>
         </div>
 
-        {/* Max tokens */}
+        {/* Model */}
         <div className="mb-5 pb-5 border-b border-zinc-50">
-          <label className="text-xs font-medium text-zinc-500 mb-1 block">Max reply length (tokens)</label>
-          <p className="text-xs text-zinc-400 mb-2">100 = very short, 400 = normal, 1000 = detailed</p>
-          <div className="flex items-center gap-3">
-            <input
-              type="range"
-              min={100}
-              max={1000}
-              step={50}
-              value={config.maxTokens}
-              onChange={(e) => setConfig({ ...config, maxTokens: parseInt(e.target.value) })}
-              className="flex-1"
-            />
-            <span className="text-sm text-zinc-700 w-10 text-right">{config.maxTokens}</span>
-          </div>
-        </div>
-
-        {/* Temperature */}
-        <div className="mb-5 pb-5 border-b border-zinc-50">
-          <label className="text-xs font-medium text-zinc-500 mb-1 block">Creativity (temperature)</label>
-          <p className="text-xs text-zinc-400 mb-2">0 = consistent & precise, 1 = creative & varied</p>
-          <div className="flex items-center gap-3">
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.1}
-              value={config.temperature}
-              onChange={(e) => setConfig({ ...config, temperature: parseFloat(e.target.value) })}
-              className="flex-1"
-            />
-            <span className="text-sm text-zinc-700 w-10 text-right">{config.temperature.toFixed(1)}</span>
+          <label className="text-xs font-medium text-zinc-500 mb-1 block">AI model</label>
+          <p className="text-xs text-zinc-400 mb-2">Which Claude model writes the replies. Reply length is kept short by the bot&apos;s rules.</p>
+          <div className="space-y-2">
+            {(config.availableModels ?? []).map((m) => {
+              const active = (config.model ?? "claude-sonnet-5-5") === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setConfig({ ...config, model: m.id })}
+                  className={`w-full text-left rounded-xl border px-4 py-3 transition-colors ${
+                    active ? "border-zinc-900 bg-zinc-50" : "border-zinc-200 hover:bg-zinc-50"
+                  }`}
+                >
+                  <span className="text-sm font-medium text-zinc-900">{m.label}</span>
+                  {active && <span className="ml-2 text-[10px] bg-zinc-900 text-white px-1.5 py-0.5 rounded-full">Selected</span>}
+                  <span className="block text-xs text-zinc-400 mt-0.5">{m.note}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
 

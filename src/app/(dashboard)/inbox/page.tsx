@@ -141,9 +141,11 @@ export default function InboxPage() {
   const showThread = !!selected;
 
   return (
-    <div className="flex h-full">
+    // Pinned to the visible area so the message list scrolls inside itself
+    // (and can jump to the newest message) instead of stretching the page.
+    <div className="absolute inset-0 bottom-20 md:bottom-0 flex">
       {/* Conversation list — hidden on mobile when thread is open */}
-      <div className={`${showThread ? "hidden md:flex" : "flex"} flex-col w-full md:w-72 md:shrink-0 border-r border-zinc-100 bg-white`}>
+      <div className={`${showThread ? "hidden md:flex" : "flex"} flex-col min-h-0 w-full md:w-72 md:shrink-0 border-r border-zinc-100 bg-white`}>
         <div className="p-4 border-b border-zinc-100">
           <h1 className="text-sm font-semibold text-zinc-900 mb-3">Inbox</h1>
           <div className="flex flex-wrap gap-1">
@@ -203,7 +205,7 @@ export default function InboxPage() {
 
       {/* Thread view — full screen on mobile */}
       {selected ? (
-        <div className={`${showThread ? "flex" : "hidden md:flex"} flex-1 flex-col min-w-0`}>
+        <div className={`${showThread ? "flex" : "hidden md:flex"} flex-1 flex-col min-w-0 min-h-0`}>
           <div className="h-14 border-b border-zinc-100 bg-white px-4 flex items-center gap-3 shrink-0">
             {/* Back button on mobile */}
             <button

@@ -12,6 +12,7 @@ import { sendSocialFlowReply } from "@/lib/socialflow/send";
 import { platformToSocialFlowChannel } from "@/lib/socialflow/channel";
 import { sendPushNotification } from "@/lib/push";
 import { Platform, Direction } from "@prisma/client";
+import { ensureAiConfigSchema, resolveModel, DEFAULT_AI_MODEL, REFUSAL_FALLBACK_MODEL } from "./models";
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY! });
 
@@ -87,7 +88,7 @@ async function findProductImage(productName: string): Promise<{ imageUrl: string
   const originalMin = compareAtPrices.length > 0 ? Math.min(...compareAtPrices) : null;
   const onSale = originalMin !== null && originalMin > match.priceMin;
 
-  const price = onSale ? `~~${originalMin} EGP~~ ${salePrice}` : salePrice;
+  const price = onSale ? `was ${originalMin} EGP, now ${salePrice}` : salePrice;
   return { imageUrl: match.imageUrl, title: match.title, price };
 }
 
@@ -251,6 +252,31 @@ function asksForHuman(text: string): boolean {
   ].some((k) => lower.includes(k));
 }
 
+// One place for every chat call. Current models think before answering and
+// those thinking tokens count against max_tokens, so leave generous room and
+// keep replies short via the prompt. Low effort is the right speed/quality
+// setting for customer chat. If the model declines a message for safety
+// reasons, retry once on the previous-generation model.
+async function callClaude(
+  params: Omit<Anthropic.MessageCreateParamsNonStreaming, "max_tokens" | "model"> & { model: string },
+): Promise<Anthropic.Message> {
+  const request = { ...params, max_tokens: 4000, output_config: { effort: "low" as const } };
+  const res = await anthropic.messages.create(request);
+  if (res.stop_reason === "refusal" && params.model !== REFUSAL_FALLBACK_MODEL) {
+    console.warn(`[AI] ${params.model} declined the message — retrying on ${REFUSAL_FALLBACK_MODEL}`);
+    return anthropic.messages.create({ ...request, model: REFUSAL_FALLBACK_MODEL });
+  }
+  return res;
+}
+
+function textOf(message: Anthropic.Message): string {
+  return message.content
+    .filter((b): b is Anthropic.TextBlock => b.type === "text")
+    .map((b) => b.text)
+    .join("\n")
+    .trim();
+}
+
 export async function processInboundMessage(conversationId: string, inboundMessageId: string) {
   const startMs = Date.now();
   console.log(`[AI] processInboundMessage called: conv=${conversationId} msg=${inboundMessageId}`);
@@ -278,6 +304,7 @@ export async function processInboundMessage(conversationId: string, inboundMessa
   // Reverse so messages are in chronological order (oldest first)
   conversation.messages.reverse();
 
+  await ensureAiConfigSchema();
   const config = await db.aiConfig.findFirst();
   if (!config?.autoReplyEnabled) {
     console.log("[AI] Auto-reply disabled in config");
@@ -499,12 +526,12 @@ export async function processInboundMessage(conversationId: string, inboundMessa
     }
   }
 
-  console.log(`[AI] Calling Anthropic API, key prefix=${process.env.ANTHROPIC_API_KEY?.slice(0, 10)}, messages=${messages.length}`);
+  const model = resolveModel(config.model);
+  console.log(`[AI] Calling ${model}, messages=${messages.length}`);
   let firstResponse: Anthropic.Message;
   try {
-    firstResponse = await anthropic.messages.create({
-      model: "claude-sonnet-4-6",
-      max_tokens: config.maxTokens ?? 400,
+    firstResponse = await callClaude({
+      model,
       system: finalSystemPrompt,
       messages,
       ...(activeTools.length > 0 ? { tools: activeTools, tool_choice: { type: "auto" as const } } : {}),
@@ -626,24 +653,23 @@ export async function processInboundMessage(conversationId: string, inboundMessa
     }
 
     // Second call to get Claude's text reply after tool execution
-    const followUp = await anthropic.messages.create({
-      model: "claude-sonnet-4-6",
-      max_tokens: Math.max(config.maxTokens ?? 400, 300),
+    const followUp = await callClaude({
+      model,
       system: finalSystemPrompt,
       messages: [
         ...messages,
         { role: "assistant" as const, content: firstResponse.content },
         { role: "user" as const, content: toolResults },
         // Nudge Claude to always send a follow-up text with CTA
-        { role: "user" as const, content: "Now send a short friendly reply (in the same language the customer used) based on the information above — 1-2 sentences max, end with your CTA. STRICT: do NOT mention WhatsApp, do NOT share any phone number or link, do NOT redirect to any channel. Handle it yourself." },
+        { role: "user" as const, content: "Now send a short friendly reply (in the same language the customer used) based on the information above — 1-2 sentences max, end with a CTA only if it fits naturally. STRICT: do NOT mention WhatsApp, do NOT share any phone number or link, do NOT redirect to any channel. Handle it yourself." },
       ],
     });
-    replyText = followUp.content.find((b) => b.type === "text")?.text ?? "";
+    replyText = textOf(followUp);
     inputTokens += followUp.usage.input_tokens;
     outputTokens += followUp.usage.output_tokens;
     console.log(`[AI] Follow-up reply: "${replyText.slice(0, 80)}"`);
   } else {
-    replyText = firstResponse.content.find((b) => b.type === "text")?.text ?? "";
+    replyText = textOf(firstResponse);
     console.log(`[AI] Direct reply: "${replyText.slice(0, 80)}"`);
   }
 
@@ -670,7 +696,7 @@ export async function processInboundMessage(conversationId: string, inboundMessa
       prompt: systemPrompt.slice(0, 500), // full prompt includes the whole catalog — too big to store per reply
       rawResponse: replyText,
       finalReply: replyText,
-      model: "claude-sonnet-4-6",
+      model,
       inputTokens,
       outputTokens,
       processingMs: Date.now() - startMs,
@@ -693,9 +719,8 @@ export async function processInboundMessage(conversationId: string, inboundMessa
 export async function generateAnalyticsAnswer(question: string): Promise<string> {
   const businessContext = await getBusinessContextString();
 
-  const response = await anthropic.messages.create({
-    model: "claude-sonnet-4-6",
-    max_tokens: 1000,
+  const response = await callClaude({
+    model: DEFAULT_AI_MODEL,
     system: `You are an internal business assistant for RB Jewelry, an Egyptian sterling silver jewelry brand.
 You have full access to the business data below: orders, inventory (sold and in-stock), finances, and product catalog.
 Answer the owner's questions directly and concisely using this data. Be specific with numbers.
@@ -705,5 +730,5 @@ ${businessContext}`,
     messages: [{ role: "user", content: question }],
   });
 
-  return response.content[0].type === "text" ? response.content[0].text : "";
+  return textOf(response);
 }
