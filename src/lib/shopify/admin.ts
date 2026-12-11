@@ -36,9 +36,9 @@ async function getAccessToken(): Promise<string> {
   throw new Error("Shopify not connected.");
 }
 
-async function shopifyGraphQL<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
+async function shopifyGraphQL<T>(query: string, variables?: Record<string, unknown>, apiVersion: string = API_VERSION): Promise<T> {
   const accessToken = await getAccessToken();
-  const url = `https://${SHOPIFY_DOMAIN}/admin/api/${API_VERSION}/graphql.json`;
+  const url = `https://${SHOPIFY_DOMAIN}/admin/api/${apiVersion}/graphql.json`;
   const res = await fetch(url, {
     method: "POST",
     headers: {
@@ -900,4 +900,108 @@ export interface InventoryLevel {
   inventory_item_id: number;
   location_id: number;
   available: number;
+}
+
+// ─── Automatic order sync ─────────────────────────────────────────────────────
+// Orders arrive by Shopify webhooks (push, a few KB each — no polling). These
+// two helpers keep that reliable from a light scheduled job.
+
+// Light safety net: one request for orders created or changed in the last
+// few days, instead of re-downloading every order.
+export async function syncRecentOrders(days = 3): Promise<number> {
+  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const data = await shopifyGraphQL<{ orders: { edges: { node: OrderNode }[] } }>(
+    `query recentOrders($q: String!) {
+      orders(first: 100, query: $q, sortKey: UPDATED_AT, reverse: true) {
+        edges { node { ${ORDER_FIELDS} } }
+      }
+    }`,
+    { q: `updated_at:>=${since}` },
+  );
+  for (const { node } of data.orders.edges) await upsertOrderNode(node);
+  return data.orders.edges.length;
+}
+
+const WEBHOOK_TOPICS = [
+  "ORDERS_CREATE", "ORDERS_UPDATED", "ORDERS_PAID", "ORDERS_FULFILLED",
+  "FULFILLMENTS_CREATE", "FULFILLMENTS_UPDATE",
+  "PRODUCTS_CREATE", "PRODUCTS_UPDATE", "PRODUCTS_DELETE",
+] as const;
+
+// Webhook calls use a current API version, where the address field is `uri`.
+const WEBHOOK_API_VERSION = "2026-10";
+type WebhookNode = { id: string; topic: string; uri: string };
+
+// Makes sure Shopify sends order/product webhooks to this site's current
+// address — re-points any left on an old domain and registers missing ones.
+export async function ensureShopifyWebhooks(appUrl: string): Promise<{ ok: string[]; created: string[]; repointed: string[]; errors: string[] }> {
+  const uri = `${appUrl.replace(/\/$/, "")}/api/webhooks/shopify`;
+  const data = await shopifyGraphQL<{ webhookSubscriptions: { nodes: WebhookNode[] } }>(
+    `query { webhookSubscriptions(first: 100) { nodes { id topic uri } } }`,
+    undefined,
+    WEBHOOK_API_VERSION,
+  );
+  const existing = data.webhookSubscriptions.nodes;
+  const result = { ok: [] as string[], created: [] as string[], repointed: [] as string[], errors: [] as string[] };
+
+  for (const topic of WEBHOOK_TOPICS) {
+    const subs = existing.filter((w) => w.topic === topic);
+    if (subs.some((w) => w.uri === uri)) {
+      result.ok.push(topic);
+      continue;
+    }
+    const stale = subs.find((w) => w.uri.startsWith("https://"));
+    if (stale) {
+      const r = await shopifyGraphQL<{ webhookSubscriptionUpdate: { userErrors: { message: string }[] } }>(
+        `mutation repoint($id: ID!, $uri: String!) {
+          webhookSubscriptionUpdate(id: $id, webhookSubscription: { uri: $uri }) { userErrors { message } }
+        }`,
+        { id: stale.id, uri },
+        WEBHOOK_API_VERSION,
+      );
+      const err = r.webhookSubscriptionUpdate.userErrors[0]?.message;
+      if (err) result.errors.push(`${topic}: ${err}`); else result.repointed.push(topic);
+    } else {
+      const r = await shopifyGraphQL<{ webhookSubscriptionCreate: { userErrors: { message: string }[] } }>(
+        `mutation add($topic: WebhookSubscriptionTopic!, $uri: String!) {
+          webhookSubscriptionCreate(topic: $topic, webhookSubscription: { uri: $uri, format: JSON }) { userErrors { message } }
+        }`,
+        { topic, uri },
+        WEBHOOK_API_VERSION,
+      );
+      const err = r.webhookSubscriptionCreate.userErrors[0]?.message;
+      if (err) result.errors.push(`${topic}: ${err}`); else result.created.push(topic);
+    }
+  }
+  return result;
+}
+
+// Fetch one order and store it exactly like the full sync does (same id
+// format and line-item shape). Used by order/fulfillment webhooks.
+export async function syncOrderById(orderGid: string): Promise<boolean> {
+  const data = await shopifyGraphQL<{ order: OrderNode | null }>(
+    `query one($id: ID!) { order(id: $id) { ${ORDER_FIELDS} } }`,
+    { id: orderGid },
+  );
+  if (!data.order) return false;
+  await upsertOrderNode(data.order);
+  return true;
+}
+
+// Older webhook handling stored orders under their numeric id, duplicating
+// rows the sync stores under the gid. Remove those duplicates.
+export async function removeDuplicateOrders(): Promise<number> {
+  const numeric = await db.shopifyOrderCache.findMany({
+    where: { NOT: { id: { startsWith: "gid://" } } },
+    select: { id: true, orderNumber: true },
+  });
+  let removed = 0;
+  for (const row of numeric) {
+    const twin = await db.shopifyOrderCache.findUnique({ where: { id: `gid://shopify/Order/${row.id}` }, select: { id: true } });
+    if (twin) {
+      await db.shopifyOrderCache.delete({ where: { id: row.id } });
+      removed++;
+    }
+  }
+  return removed;
 }

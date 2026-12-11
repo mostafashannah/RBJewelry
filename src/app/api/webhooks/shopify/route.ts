@@ -3,14 +3,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { verifyShopifyHmac } from "@/lib/shopify/webhook-verify";
 import { syncProductsToCache } from "@/lib/ai/product-context";
+import { syncOrderById } from "@/lib/shopify/admin";
 import { sendPushNotification } from "@/lib/push";
-
-interface ShopifyFulfillment {
-  status: string;
-  shipment_status: string | null;
-  tracking_number: string | null;
-  tracking_url: string | null;
-}
 
 interface ShopifyOrderPayload {
   id: number;
@@ -23,17 +17,6 @@ interface ShopifyOrderPayload {
   fulfillment_status: string | null;
   created_at: string;
   line_items: unknown[];
-  fulfillments?: ShopifyFulfillment[];
-}
-
-function extractFulfillmentData(order: ShopifyOrderPayload) {
-  const lastFulfillment = order.fulfillments?.[order.fulfillments.length - 1] ?? null;
-  return {
-    fulfillmentStatus: order.fulfillment_status ?? null,
-    shipmentStatus: lastFulfillment?.shipment_status ?? null,
-    trackingNumber: lastFulfillment?.tracking_number ?? null,
-    trackingUrl: lastFulfillment?.tracking_url ?? null,
-  };
 }
 
 // A single order or bulk edit fires many products/* webhooks at once, and each
@@ -70,38 +53,25 @@ export async function POST(req: NextRequest) {
   if (
     topic === "orders/create" ||
     topic === "orders/updated" ||
+    topic === "orders/paid" ||
     topic === "orders/fulfilled" ||
     topic === "fulfillments/create" ||
     topic === "fulfillments/update"
   ) {
-    const order = (topic.startsWith("fulfillments/")
-      ? (payload as { order_id: number } & ShopifyOrderPayload)
-      : payload) as ShopifyOrderPayload;
+    // Fetch the order itself and store it the same way the sync does — a
+    // fulfillment payload is a shipment (its order is order_id), and the raw
+    // webhook shapes differ from what the app stores.
+    const p = payload as { id: number; order_id?: number; admin_graphql_api_id?: string };
+    const orderGid = topic.startsWith("fulfillments/")
+      ? `gid://shopify/Order/${p.order_id}`
+      : p.admin_graphql_api_id ?? `gid://shopify/Order/${p.id}`;
+    try {
+      await syncOrderById(orderGid);
+    } catch (err) {
+      console.error(`[shopify webhook] could not sync ${orderGid}:`, err);
+    }
 
-    const fulfillment = extractFulfillmentData(order);
-
-    await db.shopifyOrderCache.upsert({
-      where: { id: String(order.id) },
-      update: {
-        status: order.financial_status,
-        ...fulfillment,
-        lineItemsJson: JSON.parse(JSON.stringify(order.line_items ?? [])),
-        syncedAt: new Date(),
-      },
-      create: {
-        id: String(order.id),
-        orderNumber: String(order.order_number),
-        customerEmail: order.email ?? null,
-        customerPhone: order.phone ?? null,
-        totalPrice: parseFloat(order.total_price),
-        currency: order.currency,
-        status: order.financial_status,
-        ...fulfillment,
-        lineItemsJson: JSON.parse(JSON.stringify(order.line_items ?? [])),
-        createdAt: new Date(order.created_at),
-      },
-    });
-
+    const order = payload as ShopifyOrderPayload;
     if (topic === "orders/create") {
       const total = parseFloat(order.total_price).toLocaleString();
       sendPushNotification(
