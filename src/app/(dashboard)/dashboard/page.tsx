@@ -1,6 +1,7 @@
 "use client";
+import { RadwaAssistant } from "@/components/radwa-assistant";
 import { useState, useEffect } from "react";
-import { TrendingDown, Package, ShoppingBag, Users, Send, Loader2, Bell, BellOff } from "lucide-react";
+import { TrendingDown, Package, ShoppingBag, Users, Bell, BellOff } from "lucide-react";
 import Link from "next/link";
 
 interface Summary {
@@ -20,9 +21,6 @@ interface Summary {
 
 export default function DashboardPage() {
   const [summary, setSummary] = useState<Summary | null>(null);
-  const [question, setQuestion] = useState("");
-  const [answer, setAnswer] = useState("");
-  const [asking, setAsking] = useState(false);
   const [notifStatus, setNotifStatus] = useState<"default" | "granted" | "denied">("default");
 
   useEffect(() => {
@@ -70,19 +68,6 @@ export default function DashboardPage() {
       .catch(() => null);
   }, []);
 
-  const ask = async () => {
-    if (!question.trim()) return;
-    setAsking(true);
-    setAnswer("");
-    const res = await fetch("/api/ai/analytics", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question }),
-    });
-    const data = await res.json();
-    setAnswer(data.answer ?? data.error ?? "No response");
-    setAsking(false);
-  };
 
   return (
     <div className="p-4 md:p-8 space-y-6">
@@ -181,34 +166,8 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* AI Assistant */}
-      <div className="bg-white border border-zinc-100 rounded-xl p-4">
-        <div className="flex items-start justify-between mb-3">
-          <p className="text-xs font-medium text-zinc-500 uppercase tracking-wide">Ask AI</p>
-          <span className="text-[10px] text-zinc-400 bg-zinc-50 px-2 py-0.5 rounded-full">Orders · Products · Inventory · Finances</span>
-        </div>
-        <div className="flex gap-2">
-          <input
-            value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter") ask(); }}
-            placeholder="e.g. Best selling product? Total expenses this month? Stock value?"
-            className="flex-1 text-sm border border-zinc-200 rounded-xl px-4 py-2.5 focus:outline-none focus:border-zinc-400 min-w-0"
-          />
-          <button
-            onClick={ask}
-            disabled={asking || !question.trim()}
-            className="px-4 py-2.5 bg-zinc-900 text-white rounded-xl hover:bg-zinc-700 disabled:opacity-40 transition-colors shrink-0"
-          >
-            {asking ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
-          </button>
-        </div>
-        {answer && (
-          <div className="mt-3 text-sm text-zinc-700 bg-zinc-50 rounded-xl p-4 whitespace-pre-wrap leading-relaxed">
-            {answer}
-          </div>
-        )}
-      </div>
+      {/* Radwa — AI assistant (text + voice) */}
+      <RadwaAssistant />
 
       {/* Quick links */}
       <div className="grid grid-cols-2 gap-3">

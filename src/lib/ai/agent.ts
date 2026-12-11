@@ -1,7 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { db } from "@/lib/db";
 import { getProductContextString } from "./product-context";
-import { getBusinessContextString } from "./business-context";
 import { buildSystemPrompt, CORE_RULES } from "./system-prompt";
 import { sendInstagramDM, sendInstagramImage, replyToInstagramComment } from "@/lib/meta/instagram";
 import { sendWhatsAppMessage, sendWhatsAppImage } from "@/lib/meta/whatsapp";
@@ -12,7 +11,7 @@ import { sendSocialFlowReply } from "@/lib/socialflow/send";
 import { platformToSocialFlowChannel } from "@/lib/socialflow/channel";
 import { sendPushNotification } from "@/lib/push";
 import { Platform, Direction } from "@prisma/client";
-import { ensureAiConfigSchema, resolveModel, DEFAULT_AI_MODEL, REFUSAL_FALLBACK_MODEL } from "./models";
+import { ensureAiConfigSchema, resolveModel, REFUSAL_FALLBACK_MODEL } from "./models";
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY! });
 
@@ -717,18 +716,6 @@ export async function processInboundMessage(conversationId: string, inboundMessa
 }
 
 export async function generateAnalyticsAnswer(question: string): Promise<string> {
-  const businessContext = await getBusinessContextString();
-
-  const response = await callClaude({
-    model: DEFAULT_AI_MODEL,
-    system: `You are an internal business assistant for RB Jewelry, an Egyptian sterling silver jewelry brand.
-You have full access to the business data below: orders, inventory (sold and in-stock), finances, and product catalog.
-Answer the owner's questions directly and concisely using this data. Be specific with numbers.
-If asked about an order number, look it up in the ORDERS section.
-
-${businessContext}`,
-    messages: [{ role: "user", content: question }],
-  });
-
-  return textOf(response);
+  const { askAssistant } = await import("./assistant");
+  return (await askAssistant([{ role: "user", content: question }])).answer;
 }

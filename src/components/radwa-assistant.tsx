@@ -1,0 +1,278 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Loader2, Mic, Send, Square, Volume2, VolumeX } from "lucide-react";
+
+type Turn = { role: "user" | "assistant"; content: string; thinking?: string };
+type Lang = "ar-EG" | "en-US";
+type Mode = "chat" | "voice" | "analysis";
+
+// One-tap prompts for the advisor side of Radwa (use deeper reasoning).
+const QUICK_ACTIONS: { label: string; prompt: string }[] = [
+  { label: "📊 تحليل شامل وخطة", prompt: "اعملي تحليل شامل للبيزنس دلوقتي: الأرقام المهمة، المشاكل، الحلول، وخطة للأسبوع ده والشهر ده." },
+  { label: "⚠️ المشاكل وحلولها", prompt: "إيه أهم المشاكل اللي شايفاها في البيزنس دلوقتي، وإزاي نحلها؟" },
+  { label: "📦 المخزون: أعيد طلب إيه؟", prompt: "حللي المخزون: إيه اللي بيتباع كويس ومحتاج أعيد تصنيعه، وإيه اللي واقف ومحتاج عرض؟" },
+  { label: "💰 Finances review", prompt: "Review our finances: revenue, costs, expenses by category, margins and cash. What should we change?" },
+];
+
+// Minimal typing for the browser speech-recognition API (Chrome / Safari).
+type Recognition = {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null;
+  onerror: ((e: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+};
+
+function getRecognition(): Recognition | null {
+  if (typeof window === "undefined") return null;
+  const w = window as unknown as { SpeechRecognition?: new () => Recognition; webkitSpeechRecognition?: new () => Recognition };
+  const Ctor = w.SpeechRecognition ?? w.webkitSpeechRecognition;
+  return Ctor ? new Ctor() : null;
+}
+
+const isArabic = (text: string) => /[؀-ۿ]/.test(text);
+
+// Prefer an Egyptian Arabic voice, then any Arabic voice; English otherwise.
+function pickVoice(lang: Lang): SpeechSynthesisVoice | null {
+  const voices = window.speechSynthesis?.getVoices() ?? [];
+  if (lang === "ar-EG") {
+    return (
+      voices.find((v) => v.lang === "ar-EG") ??
+      voices.find((v) => v.lang.startsWith("ar") && /egypt|مصر/i.test(v.name)) ??
+      voices.find((v) => v.lang.startsWith("ar")) ??
+      null
+    );
+  }
+  return voices.find((v) => v.lang === "en-US") ?? voices.find((v) => v.lang.startsWith("en")) ?? null;
+}
+
+export function RadwaAssistant() {
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [lang, setLang] = useState<Lang>("ar-EG");
+  const [voiceSupported, setVoiceSupported] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const recRef = useRef<Recognition | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setVoiceSupported(Boolean(getRecognition()));
+    // Voices load asynchronously in some browsers.
+    window.speechSynthesis?.getVoices();
+  }, []);
+
+  useEffect(() => {
+    const el = listRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [turns, busy]);
+
+  const speak = useCallback((text: string) => {
+    const synth = window.speechSynthesis;
+    if (!synth) return;
+    synth.cancel();
+    const l: Lang = isArabic(text) ? "ar-EG" : "en-US";
+    const u = new SpeechSynthesisUtterance(text.replace(/[*#_`>-]+/g, " "));
+    u.lang = l;
+    const v = pickVoice(l);
+    if (v) u.voice = v;
+    u.rate = 1;
+    u.onstart = () => setSpeaking(true);
+    u.onend = () => setSpeaking(false);
+    u.onerror = () => setSpeaking(false);
+    synth.speak(u);
+  }, []);
+
+  const stopSpeaking = () => {
+    window.speechSynthesis?.cancel();
+    setSpeaking(false);
+  };
+
+  const send = useCallback(
+    async (text: string, mode: Mode) => {
+      const viaVoice = mode === "voice";
+      const question = text.trim();
+      if (!question || busy) return;
+      setError(null);
+      const next: Turn[] = [...turns, { role: "user", content: question }];
+      setTurns(next);
+      setInput("");
+      setBusy(true);
+      try {
+        const res = await fetch("/api/ai/analytics", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            messages: next.map(({ role, content }) => ({ role, content })),
+            mode,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.answer) throw new Error(data.error ?? "No answer");
+        setTurns([...next, { role: "assistant", content: data.answer, thinking: data.thinking || undefined }]);
+        if (viaVoice) speak(data.answer);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Something went wrong");
+        setTurns(turns); // drop the unanswered question so it can be retried
+        setInput(question);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [busy, turns, speak],
+  );
+
+  const toggleMic = () => {
+    if (listening) {
+      recRef.current?.stop();
+      return;
+    }
+    const rec = getRecognition();
+    if (!rec) return;
+    stopSpeaking();
+    rec.lang = lang;
+    rec.interimResults = true;
+    rec.continuous = false;
+    let finalText = "";
+    rec.onresult = (e) => {
+      let interim = "";
+      for (let i = 0; i < e.results.length; i++) {
+        const r = e.results[i];
+        if (r.isFinal) finalText += r[0].transcript;
+        else interim += r[0].transcript;
+      }
+      setInput(finalText + interim);
+    };
+    rec.onerror = (e) => {
+      if (e.error === "not-allowed") setError("Microphone access was blocked — allow it in the browser settings.");
+      else if (e.error !== "no-speech" && e.error !== "aborted") setError(`Voice input error: ${e.error}`);
+    };
+    rec.onend = () => {
+      setListening(false);
+      recRef.current = null;
+      if (finalText.trim()) send(finalText, "voice");
+    };
+    recRef.current = rec;
+    setListening(true);
+    rec.start();
+  };
+
+  return (
+    <div className="bg-white border border-zinc-100 rounded-xl p-4">
+      <div className="flex items-start justify-between mb-3 gap-2">
+        <div>
+          <p className="text-sm font-semibold text-zinc-900">Radwa · رضوى</p>
+          <p className="text-xs text-zinc-400">Ask about stock, finances, orders, products — or how to do anything in the app.</p>
+        </div>
+        {voiceSupported && (
+          <button
+            onClick={() => setLang(lang === "ar-EG" ? "en-US" : "ar-EG")}
+            className="text-[11px] border border-zinc-200 rounded-full px-2.5 py-1 text-zinc-600 hover:bg-zinc-50 shrink-0"
+            title="Language for voice input"
+          >
+            🎙 {lang === "ar-EG" ? "عربي مصري" : "English"}
+          </button>
+        )}
+      </div>
+
+      {turns.length > 0 && (
+        <div ref={listRef} className="max-h-96 overflow-y-auto space-y-3 mb-3 pr-1">
+          {turns.map((t, i) => (
+            <div key={i} className={`flex ${t.role === "user" ? "justify-end" : "justify-start"}`}>
+              <div
+                dir="auto"
+                className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-sm whitespace-pre-wrap leading-relaxed ${
+                  t.role === "user" ? "bg-zinc-900 text-white" : "bg-zinc-50 text-zinc-800"
+                }`}
+              >
+                {t.role === "assistant" ? t.content.replace(/\*\*|__|^#+\s*/gm, "") : t.content}
+                {t.role === "assistant" && (
+                  <div className="flex items-center gap-3 mt-2">
+                    <button
+                      onClick={() => (speaking ? stopSpeaking() : speak(t.content))}
+                      className="text-zinc-400 hover:text-zinc-700"
+                      title={speaking ? "Stop" : "Read aloud"}
+                    >
+                      {speaking ? <VolumeX size={14} /> : <Volume2 size={14} />}
+                    </button>
+                    {t.thinking && (
+                      <details className="text-xs text-zinc-400">
+                        <summary className="cursor-pointer select-none">How I worked this out</summary>
+                        <p className="mt-1 whitespace-pre-wrap">{t.thinking}</p>
+                      </details>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          ))}
+          {busy && (
+            <div className="flex items-center gap-2 text-xs text-zinc-400">
+              <Loader2 size={14} className="animate-spin" /> Radwa is thinking… (a full analysis can take up to a minute)
+            </div>
+          )}
+        </div>
+      )}
+
+      {turns.length === 0 && (
+        <div className="flex flex-wrap gap-2 mb-3">
+          {QUICK_ACTIONS.map((a) => (
+            <button
+              key={a.label}
+              onClick={() => send(a.prompt, "analysis")}
+              disabled={busy}
+              className="text-xs border border-zinc-200 rounded-full px-3 py-1.5 text-zinc-700 hover:bg-zinc-50 disabled:opacity-40"
+            >
+              {a.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {error && <p className="text-xs text-red-500 mb-2">{error}</p>}
+
+      <div className="flex gap-2">
+        {voiceSupported && (
+          <button
+            onClick={toggleMic}
+            disabled={busy}
+            className={`px-3 rounded-xl border transition-colors shrink-0 ${
+              listening ? "bg-red-500 border-red-500 text-white animate-pulse" : "border-zinc-200 text-zinc-600 hover:bg-zinc-50"
+            } disabled:opacity-40`}
+            title={listening ? "Stop listening" : "Speak to Radwa"}
+          >
+            {listening ? <Square size={16} /> : <Mic size={16} />}
+          </button>
+        )}
+        <input
+          value={input}
+          dir="auto"
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") send(input, "chat");
+          }}
+          placeholder={listening ? "Listening… / بسمعك…" : "e.g. كام قطعة في المخزن؟ · Profit this month?"}
+          className="flex-1 text-sm border border-zinc-200 rounded-xl px-4 py-2.5 focus:outline-none focus:border-zinc-400 min-w-0"
+        />
+        <button
+          onClick={() => send(input, "chat")}
+          disabled={busy || !input.trim()}
+          className="px-4 py-2.5 bg-zinc-900 text-white rounded-xl hover:bg-zinc-700 disabled:opacity-40 transition-colors shrink-0"
+        >
+          {busy ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
+        </button>
+      </div>
+      {turns.length > 0 && (
+        <button onClick={() => { stopSpeaking(); setTurns([]); setError(null); }} className="text-[11px] text-zinc-400 hover:text-zinc-600 mt-2">
+          New conversation
+        </button>
+      )}
+    </div>
+  );
+}
