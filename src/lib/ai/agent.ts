@@ -10,6 +10,7 @@ import { resolveWhatsAppMediaUrl, downloadAsBase64 } from "@/lib/meta/media";
 import { lookupOrders } from "@/lib/shopify/admin";
 import { sendSocialFlowReply } from "@/lib/socialflow/send";
 import { platformToSocialFlowChannel } from "@/lib/socialflow/channel";
+import { sendPushNotification } from "@/lib/push";
 import { Platform, Direction } from "@prisma/client";
 
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY! });
@@ -206,6 +207,50 @@ async function getBestSellerProducts(limit = 4) {
   });
 }
 
+type DeliverableConversation = { platform: Platform; externalId: string; viaSocialFlow: boolean };
+
+// Sends a text reply on whichever channel the conversation came from.
+async function deliverText(conversation: DeliverableConversation, inboundMessageId: string, replyText: string) {
+  if (conversation.viaSocialFlow) {
+    const channel = platformToSocialFlowChannel(conversation.platform);
+    if (channel) {
+      let socialFlowExternalId: string | null = null;
+      if (conversation.platform === Platform.INSTAGRAM_COMMENT || conversation.platform === Platform.FACEBOOK_COMMENT) {
+        const inbound = await db.message.findUnique({ where: { id: inboundMessageId } });
+        socialFlowExternalId = inbound?.externalMsgId ?? null;
+      }
+      await sendSocialFlowReply({
+        channel,
+        recipientId: conversation.externalId,
+        externalId: socialFlowExternalId,
+        message: replyText,
+      });
+    }
+  } else if (conversation.platform === Platform.INSTAGRAM_DM) {
+    await sendInstagramDM(conversation.externalId, replyText);
+  } else if (conversation.platform === Platform.INSTAGRAM_COMMENT) {
+    await replyToInstagramComment(conversation.externalId, replyText);
+  } else if (conversation.platform === Platform.WHATSAPP) {
+    await sendWhatsAppMessage(conversation.externalId, replyText);
+  } else if (conversation.platform === Platform.FACEBOOK_DM) {
+    await sendFacebookDM(conversation.externalId, replyText);
+  } else if (conversation.platform === Platform.FACEBOOK_COMMENT) {
+    await replyToFacebookComment(conversation.externalId, replyText);
+  }
+}
+
+const HANDOFF_TEXT =
+  "تمام، هحوّلك لحد من فريقنا وهيرد عليك في أقرب وقت 🤍\nSure — a member of our team will reply to you shortly.";
+
+function asksForHuman(text: string): boolean {
+  const lower = text.toLowerCase();
+  return [
+    "human", "real person", "customer service", "talk to someone", "speak to someone",
+    "موظف", "حد من الفريق", "خدمة العملاء", "اكلم حد", "أكلم حد", "عايز اكلم", "عايزة اكلم",
+    "شخص حقيقي", "بني آدم", "بنى ادم",
+  ].some((k) => lower.includes(k));
+}
+
 export async function processInboundMessage(conversationId: string, inboundMessageId: string) {
   const startMs = Date.now();
   console.log(`[AI] processInboundMessage called: conv=${conversationId} msg=${inboundMessageId}`);
@@ -255,6 +300,47 @@ export async function processInboundMessage(conversationId: string, inboundMessa
   ]);
   if (recentInConversation >= 10 || recentGlobal >= 20) {
     console.warn(`[AI] Rate limit hit (conv=${recentInConversation}/10min, global=${recentGlobal}/min) — skipping auto-reply`);
+    return;
+  }
+
+  // Hand-off: stay quiet while a human is handling this conversation.
+  const [recentHumanReply, recentHandoff] = await Promise.all([
+    db.message.findFirst({
+      where: {
+        conversationId, direction: Direction.OUTBOUND, isAiGenerated: false,
+        sentAt: { gte: new Date(now - 2 * 60 * 60 * 1000) },
+      },
+      select: { id: true },
+    }),
+    db.message.findFirst({
+      where: {
+        conversationId, isAiGenerated: true, body: HANDOFF_TEXT,
+        sentAt: { gte: new Date(now - 12 * 60 * 60 * 1000) },
+      },
+      select: { id: true },
+    }),
+  ]);
+  if (recentHumanReply || recentHandoff) {
+    console.log("[AI] Human is handling this conversation — skipping auto-reply");
+    return;
+  }
+
+  const inboundForHandoff = conversation.messages.find((m) => m.id === inboundMessageId);
+  if (inboundForHandoff && asksForHuman(inboundForHandoff.body)) {
+    const handoffMsg = await db.message.create({
+      data: { conversationId, direction: Direction.OUTBOUND, body: HANDOFF_TEXT, isAiGenerated: true },
+    });
+    try {
+      await deliverText(conversation, inboundMessageId, HANDOFF_TEXT);
+      await db.message.update({ where: { id: handoffMsg.id }, data: { deliveredAt: new Date() } });
+    } catch (err) {
+      console.error("[AI] Failed to send hand-off message:", err);
+    }
+    sendPushNotification(
+      "Customer wants a person",
+      `${conversation.displayName ?? "A customer"}: ${inboundForHandoff.body.slice(0, 100)}`,
+      "/inbox",
+    ).catch(() => {});
     return;
   }
 
@@ -581,7 +667,7 @@ export async function processInboundMessage(conversationId: string, inboundMessa
     data: {
       conversationId,
       messageId: outbound.id,
-      prompt: systemPrompt,
+      prompt: systemPrompt.slice(0, 500), // full prompt includes the whole catalog — too big to store per reply
       rawResponse: replyText,
       finalReply: replyText,
       model: "claude-sonnet-4-6",
@@ -592,33 +678,7 @@ export async function processInboundMessage(conversationId: string, inboundMessa
   });
 
   try {
-    if (conversation.viaSocialFlow) {
-      const channel = platformToSocialFlowChannel(conversation.platform);
-      if (channel) {
-        let socialFlowExternalId: string | null = null;
-        if (conversation.platform === Platform.INSTAGRAM_COMMENT || conversation.platform === Platform.FACEBOOK_COMMENT) {
-          const inbound = await db.message.findUnique({ where: { id: inboundMessageId } });
-          socialFlowExternalId = inbound?.externalMsgId ?? null;
-        }
-        await sendSocialFlowReply({
-          channel,
-          recipientId: conversation.externalId,
-          externalId: socialFlowExternalId,
-          message: replyText,
-        });
-      }
-    } else if (conversation.platform === Platform.INSTAGRAM_DM) {
-      await sendInstagramDM(conversation.externalId, replyText);
-    } else if (conversation.platform === Platform.INSTAGRAM_COMMENT) {
-      await replyToInstagramComment(conversation.externalId, replyText);
-    } else if (conversation.platform === Platform.WHATSAPP) {
-      await sendWhatsAppMessage(conversation.externalId, replyText);
-    } else if (conversation.platform === Platform.FACEBOOK_DM) {
-      await sendFacebookDM(conversation.externalId, replyText);
-    } else if (conversation.platform === Platform.FACEBOOK_COMMENT) {
-      await replyToFacebookComment(conversation.externalId, replyText);
-    }
-
+    await deliverText(conversation, inboundMessageId, replyText);
     await db.message.update({ where: { id: outbound.id }, data: { deliveredAt: new Date() } });
   } catch (err) {
     console.error("Failed to send AI reply:", err);

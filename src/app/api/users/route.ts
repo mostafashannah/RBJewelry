@@ -6,9 +6,6 @@ import { verifySession, hashPassword } from "@/lib/auth";
 async function requireAdmin(req: NextRequest) {
   const cookie = req.cookies.get("rb_session")?.value;
   if (!cookie) return null;
-  // Plain admin password cookie
-  if (process.env.ADMIN_PASSWORD && cookie === process.env.ADMIN_PASSWORD) return { id: "admin", role: "ADMIN" as const };
-  // JWT
   const session = await verifySession(cookie).catch(() => null);
   if (!session || session.role !== "ADMIN") return null;
   return session;

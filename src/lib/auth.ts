@@ -1,4 +1,6 @@
-export type SessionUser = { id: string; role: "ADMIN" | "LIMITED" };
+export type SessionUser = { id: string; role: "ADMIN" | "LIMITED"; exp?: number };
+
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 function secret(): string {
   return process.env.NEXTAUTH_SECRET ?? process.env.ADMIN_PASSWORD ?? "rb-dev-secret";
@@ -28,7 +30,7 @@ function fromb64url(s: string): ArrayBuffer {
 }
 
 export async function signSession(user: SessionUser): Promise<string> {
-  const payload = btoa(JSON.stringify(user)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
+  const payload = btoa(JSON.stringify({ id: user.id, role: user.role, exp: Date.now() + SESSION_TTL_MS })).replace(/\+/g, "-").replace(/\//g, "_").replace(/=/g, "");
   const key = await makeKey(["sign"]);
   const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payload));
   return `${payload}.${b64url(sig)}`;
@@ -43,7 +45,9 @@ export async function verifySession(cookie: string): Promise<SessionUser | null>
     const key = await makeKey(["verify"]);
     const valid = await crypto.subtle.verify("HMAC", key, fromb64url(sig), new TextEncoder().encode(payload));
     if (!valid) return null;
-    return JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/")));
+    const session = JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/"))) as SessionUser;
+    if (session.exp && session.exp < Date.now()) return null;
+    return session;
   } catch { return null; }
 }
 

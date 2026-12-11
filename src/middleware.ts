@@ -6,6 +6,7 @@ const PUBLIC_PATHS = [
   "/api/auth/login",
   "/api/auth/logout",
   "/api/webhooks/",
+  "/api/health",
   "/manifest.json",
 ];
 
@@ -50,13 +51,7 @@ export async function middleware(req: NextRequest) {
     return NextResponse.redirect(loginUrl);
   }
 
-  // Admin — cookie equals ADMIN_PASSWORD
-  const adminPwd = process.env.ADMIN_PASSWORD;
-  if (adminPwd && sessionCookie === adminPwd) {
-    return NextResponse.next();
-  }
-
-  // JWT session (Mostafa + other staff users with email login)
+  // Signed session (admin password login and staff email login)
   const session = await verifySession(sessionCookie).catch(() => null);
   if (!session) {
     const loginUrl = req.nextUrl.clone();

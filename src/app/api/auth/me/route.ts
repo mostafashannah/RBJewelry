@@ -7,15 +7,10 @@ export async function GET(req: NextRequest) {
   const cookie = req.cookies.get("rb_session")?.value;
   if (!cookie) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  // Admin — plain password cookie
-  const adminPwd = process.env.ADMIN_PASSWORD;
-  if (adminPwd && cookie === adminPwd) {
-    return NextResponse.json({ id: "admin", name: "Admin", role: "ADMIN" });
-  }
-
   // JWT (Mostafa + staff)
   const session = await verifySession(cookie).catch(() => null);
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  if (session.id === "admin") return NextResponse.json({ id: "admin", name: "Admin", role: "ADMIN" });
 
   const user = await db.user.findUnique({ where: { id: session.id } }).catch(() => null);
   if (user) return NextResponse.json({ id: user.id, name: user.name, email: user.email, role: user.role });

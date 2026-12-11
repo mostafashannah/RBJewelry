@@ -30,18 +30,13 @@ export async function POST(req: NextRequest) {
     return res;
   }
 
-  // Demo access — read-only, 2h session
-  if (password === "demo") {
-    const res = NextResponse.json({ ok: true, role: "LIMITED" });
-    res.cookies.set("rb_session", "demo-access", { ...COOKIE_OPTS, maxAge: 60 * 60 * 2 });
-    return res;
-  }
-
   // Admin login — password-only (ADMIN_PASSWORD env var)
   if (!process.env.ADMIN_PASSWORD || password !== process.env.ADMIN_PASSWORD) {
     return NextResponse.json({ error: "Invalid password" }, { status: 401 });
   }
   const res = NextResponse.json({ ok: true, role: "ADMIN" });
-  res.cookies.set("rb_session", process.env.ADMIN_PASSWORD, COOKIE_OPTS);
+  // Signed session token — never put the password itself in the cookie.
+  const token = await signSession({ id: "admin", role: "ADMIN" });
+  res.cookies.set("rb_session", token, COOKIE_OPTS);
   return res;
 }

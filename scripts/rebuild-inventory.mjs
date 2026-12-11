@@ -5,7 +5,7 @@
  */
 import { existsSync, readFileSync } from "fs";
 import { PrismaClient } from "@prisma/client";
-import { google } from "googleapis";
+import { createSign } from "crypto";
 
 if (existsSync(".env.local")) {
   for (const line of readFileSync(".env.local", "utf8").split("\n")) {
@@ -134,21 +134,30 @@ async function readWeightsFromSheets() {
     return new Map();
   }
   try {
-    const auth = new google.auth.JWT({
-      email,
-      key: key.replace(/\\n/g, "\n"),
-      scopes: ["https://www.googleapis.com/auth/spreadsheets.readonly"],
+    const b64url = (x) => Buffer.from(x).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const now = Math.floor(Date.now() / 1000);
+    const head = b64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+    const claims = b64url(JSON.stringify({
+      iss: email, scope: "https://www.googleapis.com/auth/spreadsheets.readonly",
+      aud: "https://oauth2.googleapis.com/token", iat: now, exp: now + 3600,
+    }));
+    const sig = b64url(createSign("RSA-SHA256").update(`${head}.${claims}`).sign(key.replace(/\\n/g, "\n")));
+    const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion: `${head}.${claims}.${sig}` }),
     });
-    const sheets = google.sheets({ version: "v4", auth });
+    const { access_token } = await tokenRes.json();
     const tabs = ["Inventory", "Cost", "Costs", "Products", "Stock", "Sheet1"];
     let rows = null;
     for (const tab of tabs) {
       try {
-        const res = await sheets.spreadsheets.values.get({
-          spreadsheetId: sheetId,
-          range: `${tab}!A1:Z300`,
-        });
-        if (res.data.values?.length > 1) { rows = res.data.values; console.log(`Weight sheet tab: ${tab}`); break; }
+        const res = await fetch(
+          `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodeURIComponent(`${tab}!A1:Z300`)}`,
+          { headers: { Authorization: `Bearer ${access_token}` } },
+        );
+        const data = res.ok ? await res.json() : {};
+        if (data.values?.length > 1) { rows = data.values; console.log(`Weight sheet tab: ${tab}`); break; }
       } catch { /* try next */ }
     }
     if (!rows || rows.length < 2) { console.warn("No sheet rows for weights"); return new Map(); }
