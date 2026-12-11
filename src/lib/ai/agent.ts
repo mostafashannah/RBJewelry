@@ -242,6 +242,22 @@ export async function processInboundMessage(conversationId: string, inboundMessa
     console.log(`[AI] Platform ${conversation.platform} not in enabled list:`, config.platforms);
     return;
   }
+  // Circuit breaker: if anything ever loops (e.g. the bot answering its own
+  // replies), stop auto-replying instead of hammering Claude, Meta and the server.
+  const now = Date.now();
+  const [recentInConversation, recentGlobal] = await Promise.all([
+    db.message.count({
+      where: { conversationId, isAiGenerated: true, NOT: { body: { startsWith: "[Image]" } }, createdAt: { gte: new Date(now - 10 * 60 * 1000) } },
+    }),
+    db.message.count({
+      where: { isAiGenerated: true, NOT: { body: { startsWith: "[Image]" } }, createdAt: { gte: new Date(now - 60 * 1000) } },
+    }),
+  ]);
+  if (recentInConversation >= 10 || recentGlobal >= 20) {
+    console.warn(`[AI] Rate limit hit (conv=${recentInConversation}/10min, global=${recentGlobal}/min) — skipping auto-reply`);
+    return;
+  }
+
   console.log(`[AI] Processing reply for platform=${conversation.platform}`);
 
   const productContext = await getProductContextString();

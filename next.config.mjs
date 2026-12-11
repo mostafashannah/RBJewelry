@@ -1,6 +1,10 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   images: {
+    // Serve product photos straight from Shopify's CDN. The built-in optimizer
+    // would download and re-encode every image on this server (heavy CPU, RAM
+    // and double bandwidth on shared hosting).
+    unoptimized: true,
     remotePatterns: [
       { protocol: "https", hostname: "**.shopify.com" },
       { protocol: "https", hostname: "**.shopifycdn.com" },
@@ -10,17 +14,18 @@ const nextConfig = {
   },
   async headers() {
     return [
-      // Prevent CDN from caching RSC payloads as full-page HTML
+      // Prevent CDN from caching RSC payloads as full-page HTML.
+      // Excludes /_next/static and public icons so they stay cacheable.
       {
-        source: "/(.*)",
+        source: "/((?!_next/static|_next/image|icon-|apple-touch-icon|favicon|manifest\\.json|sw\\.js).*)",
         headers: [
           { key: "Vary", value: "RSC, Next-Router-Prefetch, Next-Router-State-Tree, Accept" },
           { key: "Cache-Control", value: "no-store, must-revalidate" },
         ],
       },
       {
-        source: "/api/webhooks/:path*",
-        headers: [{ key: "Cache-Control", value: "no-store" }],
+        source: "/_next/static/:path*",
+        headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],
       },
     ];
   },

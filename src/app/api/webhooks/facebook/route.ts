@@ -221,6 +221,14 @@ async function handleFacebookComment(value: Record<string, unknown>) {
 
   if (!commentId || !text) return;
 
+  // Only new comments — not edits/removals of existing ones.
+  if (value.verb && value.verb !== "add") return;
+
+  // Our own replies come back as feed webhooks too — replying to them
+  // makes the bot answer itself in an endless loop.
+  const pageId = process.env.META_PAGE_ID ?? process.env.META_FACEBOOK_PAGE_ID ?? "1112587971927536";
+  if (fromId === pageId) return;
+
   const conversation = await db.conversation.upsert({
     where: { platform_externalId: { platform: Platform.FACEBOOK_COMMENT, externalId: commentId } },
     update: { lastMessageAt: new Date(), unreadCount: { increment: 1 } },

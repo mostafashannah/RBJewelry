@@ -36,6 +36,17 @@ function extractFulfillmentData(order: ShopifyOrderPayload) {
   };
 }
 
+// A single order or bulk edit fires many products/* webhooks at once, and each
+// full sync downloads the whole catalog. Coalesce a burst into one sync.
+let productSyncTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleProductSync() {
+  if (productSyncTimer) return;
+  productSyncTimer = setTimeout(() => {
+    productSyncTimer = null;
+    syncProductsToCache().catch(console.error);
+  }, 60_000);
+}
+
 export async function POST(req: NextRequest) {
   const ab = await req.arrayBuffer();
   const rawBody = Buffer.from(ab);
@@ -53,7 +64,7 @@ export async function POST(req: NextRequest) {
   });
 
   if (topic.startsWith("products/")) {
-    syncProductsToCache().catch(console.error);
+    scheduleProductSync();
   }
 
   if (

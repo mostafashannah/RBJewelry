@@ -135,6 +135,15 @@ async function handleComment(value: Record<string, unknown>) {
 
   if (!commentId || !text) return;
 
+  // Our own replies come back as comment webhooks too — replying to them
+  // makes the bot answer itself in an endless loop.
+  const ownIgId = process.env.META_INSTAGRAM_BUSINESS_ACCOUNT_ID;
+  if (ownIgId && fromId === ownIgId) return;
+
+  // Meta retries deliveries; never process the same comment twice.
+  const alreadySeen = await db.message.findUnique({ where: { externalMsgId: commentId } });
+  if (alreadySeen) return;
+
   await db.instagramComment.upsert({
     where: { commentId },
     update: {},

@@ -77,8 +77,19 @@ export default function InboxPage() {
 
   useEffect(() => {
     loadConversations();
-    const interval = setInterval(loadConversations, 10000);
-    return () => clearInterval(interval);
+    // Poll only while the tab is visible — a backgrounded tab or locked phone
+    // shouldn't keep hitting the server all day.
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible") loadConversations();
+    }, 20000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") loadConversations();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [loadConversations]);
 
   const selectConversation = (conv: Conversation) => {
