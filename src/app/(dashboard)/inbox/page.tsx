@@ -1,5 +1,5 @@
 "use client";
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { formatDistanceToNow } from "date-fns";
 import { Send, MessageCircle, RefreshCw, ArrowLeft } from "lucide-react";
 
@@ -17,6 +17,7 @@ interface Message {
   direction: "INBOUND" | "OUTBOUND";
   isAiGenerated: boolean;
   sentAt: string;
+  mediaUrl?: string | null;
 }
 
 interface Conversation {
@@ -53,6 +54,8 @@ export default function InboxPage() {
   const [filter, setFilter] = useState("all");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const threadRef = useRef<HTMLDivElement>(null);
+  const selectedIdRef = useRef<string | null>(null);
 
   const loadConversations = useCallback(async () => {
     setLoading(true);
@@ -75,12 +78,30 @@ export default function InboxPage() {
     });
   }, []);
 
+  // Always show the newest message: jump to the bottom when a thread opens or grows.
+  useEffect(() => {
+    const el = threadRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [messages]);
+
   useEffect(() => {
     loadConversations();
     // Poll only while the tab is visible — a backgrounded tab or locked phone
     // shouldn't keep hitting the server all day.
     const interval = setInterval(() => {
-      if (document.visibilityState === "visible") loadConversations();
+      if (document.visibilityState !== "visible") return;
+      loadConversations();
+      // Refresh the open conversation too, so new messages show without re-opening it.
+      const openId = selectedIdRef.current;
+      if (openId) {
+        fetch(`/api/inbox/${openId}`)
+          .then((r) => r.json())
+          .then((d) => {
+            if (selectedIdRef.current !== openId || !Array.isArray(d.messages)) return;
+            setMessages((prev) => (d.messages.length !== prev.length ? d.messages : prev));
+          })
+          .catch(() => {});
+      }
     }, 20000);
     const onVisible = () => {
       if (document.visibilityState === "visible") loadConversations();
@@ -94,6 +115,7 @@ export default function InboxPage() {
 
   const selectConversation = (conv: Conversation) => {
     setSelected(conv);
+    selectedIdRef.current = conv.id;
     loadMessages(conv.id);
   };
 
@@ -185,7 +207,7 @@ export default function InboxPage() {
           <div className="h-14 border-b border-zinc-100 bg-white px-4 flex items-center gap-3 shrink-0">
             {/* Back button on mobile */}
             <button
-              onClick={() => setSelected(null)}
+              onClick={() => { setSelected(null); selectedIdRef.current = null; }}
               className="md:hidden text-zinc-500 p-1 -ml-1"
             >
               <ArrowLeft size={18} />
@@ -197,7 +219,7 @@ export default function InboxPage() {
             <span className="text-xs text-zinc-400 shrink-0">{platformLabel(selected.platform)}</span>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-4 space-y-3">
+          <div ref={threadRef} className="flex-1 overflow-y-auto p-4 space-y-3">
             {messages.map((msg) => (
               <div key={msg.id} className={`flex ${msg.direction === "OUTBOUND" ? "justify-end" : "justify-start"}`}>
                 <div className={`max-w-[80%] px-4 py-2.5 rounded-2xl text-sm ${
@@ -205,7 +227,19 @@ export default function InboxPage() {
                     ? "bg-zinc-900 text-white"
                     : "bg-white border border-zinc-100 text-zinc-800"
                 }`}>
-                  {msg.body}
+                  {msg.mediaUrl?.startsWith("http") && (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <a href={msg.mediaUrl} target="_blank" rel="noreferrer">
+                      <img
+                        src={msg.mediaUrl}
+                        alt="Photo from customer"
+                        loading="lazy"
+                        className="rounded-xl max-h-64 mb-1.5"
+                        onError={(e) => ((e.currentTarget.parentElement as HTMLElement).style.display = "none")}
+                      />
+                    </a>
+                  )}
+                  <span className="whitespace-pre-wrap" dir="auto">{msg.body}</span>
                   {msg.isAiGenerated && <span className="block text-[10px] mt-1 opacity-50">AI</span>}
                 </div>
               </div>
