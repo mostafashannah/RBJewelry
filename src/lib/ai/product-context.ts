@@ -60,6 +60,24 @@ function buildProductBlock(p: {
   return lines.join("\n");
 }
 
+// Products currently on sale on the website (a compare-at price above the
+// selling price in Shopify), summarised so the bot can announce the sale.
+function buildSaleSummary(products: { title: string; priceMin: number; rawJson: unknown }[]): string {
+  const onSale = products
+    .map((p) => {
+      const variants = (p.rawJson as ShopifyProduct | null)?.variants ?? [];
+      const compare = variants.map((v) => parseFloat(v.compare_at_price ?? "0")).filter((n) => n > 0);
+      const was = compare.length ? Math.min(...compare) : 0;
+      return was > p.priceMin ? { title: p.title, was, now: p.priceMin, pct: Math.round((1 - p.priceMin / was) * 100) } : null;
+    })
+    .filter((x): x is { title: string; was: number; now: number; pct: number } => x !== null)
+    .sort((a, b) => b.pct - a.pct);
+  if (!onSale.length) return "";
+  const lines = onSale.map((x) => `- ${x.title}: was ${x.was} EGP, now ${x.now} EGP (${x.pct}% off)`);
+  const scope = onSale.length === products.length ? "STOREWIDE — every product" : `${onSale.length} selected piece${onSale.length === 1 ? "" : "s"}`;
+  return `=== ACTIVE SALE ON THE WEBSITE (${scope}, up to ${onSale[0].pct}% off) ===\n${lines.join("\n")}\n\n`;
+}
+
 export async function getProductContextString(): Promise<string> {
   if (cache && Date.now() < cache.expiresAt) return cache.data;
 
@@ -76,7 +94,8 @@ export async function getProductContextString(): Promise<string> {
   }
 
   const blocks = products.map(buildProductBlock);
-  const text = `=== PRODUCT CATALOG (${products.length} items) ===\n${blocks.join("\n\n")}`;
+  const sale = buildSaleSummary(products);
+  const text = `${sale}=== PRODUCT CATALOG (${products.length} items) ===\n${blocks.join("\n\n")}`;
   cache = { data: text, expiresAt: Date.now() + 5 * 60 * 1000 };
   return text;
 }
