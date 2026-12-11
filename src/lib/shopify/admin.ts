@@ -922,9 +922,10 @@ export async function syncRecentOrders(days = 3): Promise<number> {
   return data.orders.edges.length;
 }
 
+// (Fulfillment topics need an extra scope; ORDERS_UPDATED already fires on
+// shipping/tracking changes.)
 const WEBHOOK_TOPICS = [
   "ORDERS_CREATE", "ORDERS_UPDATED", "ORDERS_PAID", "ORDERS_FULFILLED",
-  "FULFILLMENTS_CREATE", "FULFILLMENTS_UPDATE",
   "PRODUCTS_CREATE", "PRODUCTS_UPDATE", "PRODUCTS_DELETE",
 ] as const;
 

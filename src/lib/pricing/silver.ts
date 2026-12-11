@@ -113,13 +113,19 @@ export type EgyptSilverPrices = { perGram999: number; perGram925: number; perGra
 let egyptCache: { prices: EgyptSilverPrices; at: number } | null = null;
 
 function rowPrice(html: string, unit: string): number | null {
-  const i = html.indexOf(`data-testid="prices-row" data-unit="${unit}"`);
+  const marker = `data-testid="prices-row" data-unit="${unit}"`;
+  const i = html.indexOf(marker);
   if (i === -1) return null;
-  const text = html.slice(i, i + 3000).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-  // First figure in the row is the selling price ("بيع"), e.g. "77.75 ج.م"
-  const m = text.match(/(\d[\d,]*(?:\.\d+)?)\s*ج\.م/);
-  const v = m ? parseFloat(m[1].replace(/,/g, "")) : NaN;
-  return Number.isFinite(v) && v > 0 ? v : null;
+  // Only this row: stop at the next row (or the end of the table).
+  const next = html.indexOf('data-testid="prices-row"', i + marker.length);
+  const end = Math.min(next === -1 ? i + 4000 : next, html.indexOf("</tbody>", i) === -1 ? Infinity : html.indexOf("</tbody>", i));
+  const text = html.slice(i, end).replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ");
+  // A row holds the selling price, the buying price and the change (e.g.
+  // "▲ 0.84 ج.م"); the selling price is the largest of them.
+  const values = Array.from(text.matchAll(/(\d[\d,]*(?:\.\d+)?)\s*ج\.م/g))
+    .map((m) => parseFloat(m[1].replace(/,/g, "")))
+    .filter((v) => Number.isFinite(v) && v > 0);
+  return values.length ? Math.max(...values) : null;
 }
 
 export async function getEgyptSilverPrices(): Promise<EgyptSilverPrices | null> {
@@ -137,7 +143,9 @@ export async function getEgyptSilverPrices(): Promise<EgyptSilverPrices | null> 
     const p999 = rowPrice(html, "999");
     const p925 = rowPrice(html, "925") ?? (p999 ? Math.round(p999 * SILVER_PURITY * 100) / 100 : null);
     // Sanity range guards against a page layout change being misread
-    if (!p999 || !p925 || p925 < 10 || p925 > 2000 || p925 > p999) throw new Error("unexpected values");
+    if (!p999 || !p925 || p925 < 10 || p925 > 2000 || p925 > p999 * 1.02) {
+      throw new Error(`unexpected values (999=${p999}, 925=${p925})`);
+    }
     const prices = { perGram999: p999, perGram925: p925, perGram800: rowPrice(html, "800"), source: "iSagha", asOf: new Date().toISOString() };
     egyptCache = { prices, at: Date.now() };
     return prices;
