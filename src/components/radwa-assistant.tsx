@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Loader2, Mic, Send, Square, Volume2, VolumeX } from "lucide-react";
+import { ChevronDown, ChevronUp, Loader2, Mic, Send, Square, Volume2, VolumeX } from "lucide-react";
 
 type StockDraftItem = {
   name: string; sku: string | null; category: string; material: string; weightG: number;
@@ -77,6 +77,7 @@ export function RadwaAssistant() {
   const [lang, setLang] = useState<Lang>("ar-EG");
   const [voiceSupported, setVoiceSupported] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState(true);
   const recRef = useRef<Recognition | null>(null);
   // Groups this conversation's messages in the admin's "Radwa chats" history.
   const conversationIdRef = useRef<string>(newConversationId());
@@ -165,6 +166,7 @@ export function RadwaAssistant() {
       setTurns(next);
       setInput("");
       setBusy(true);
+      setOpen(true);
       try {
         const res = await fetch("/api/ai/analytics", {
           method: "POST",
@@ -260,26 +262,39 @@ export function RadwaAssistant() {
     rec.start();
   };
 
-  return (
-    <div className="bg-white border border-zinc-100 rounded-xl p-4">
-      <div className="flex items-start justify-between mb-3 gap-2">
-        <div>
-          <p className="text-sm font-semibold text-zinc-900">Radwa · رضوى</p>
-          <p className="text-xs text-zinc-400">Ask about stock, finances, orders, products — or say &quot;add Emerald Cut Ring red size 6, 4g, gold plated&quot;.</p>
-        </div>
-        {voiceSupported && (
-          <button
-            onClick={() => setLang(lang === "ar-EG" ? "en-US" : "ar-EG")}
-            className="text-[11px] border border-zinc-200 rounded-full px-2.5 py-1 text-zinc-600 hover:bg-zinc-50 shrink-0"
-            title="Language for voice input"
-          >
-            🎙 {lang === "ar-EG" ? "عربي مصري" : "English"}
-          </button>
-        )}
-      </div>
+  const newConversation = () => {
+    stopSpeaking();
+    setTurns([]);
+    setError(null);
+    conversationIdRef.current = newConversationId();
+  };
 
-      {turns.length > 0 && (
-        <div ref={listRef} className="max-h-96 overflow-y-auto space-y-3 mb-3 pr-1">
+  // Docked at the bottom of the page: the input bar is always visible and the
+  // conversation opens above it. Sits above the mobile bottom nav and to the
+  // right of the desktop sidebar.
+  return (
+    <>
+      {/* Keeps page content from hiding behind the docked bar */}
+      <div className="h-40" aria-hidden />
+      <div
+        className="fixed z-20 left-0 right-0 md:left-56 bottom-[calc(env(safe-area-inset-bottom)+68px)] md:bottom-0 px-3 md:px-8 pb-3 md:pb-5 pointer-events-none"
+      >
+        <div className="max-w-4xl mx-auto pointer-events-auto">
+          {/* Conversation panel */}
+          {open && turns.length > 0 && (
+            <div className="bg-white border border-zinc-200 rounded-2xl shadow-xl mb-2 flex flex-col max-h-[55vh]">
+              <div className="flex items-center justify-between px-4 py-2.5 border-b border-zinc-100 shrink-0">
+                <p className="text-sm font-semibold text-zinc-900">Radwa · رضوى</p>
+                <div className="flex items-center gap-3">
+                  <button onClick={newConversation} className="text-[11px] text-zinc-400 hover:text-zinc-700">
+                    New conversation
+                  </button>
+                  <button onClick={() => setOpen(false)} className="text-zinc-400 hover:text-zinc-700" title="Minimize">
+                    <ChevronDown size={18} />
+                  </button>
+                </div>
+              </div>
+              <div ref={listRef} className="overflow-y-auto space-y-3 p-4">
           {turns.map((t, i) => (
             <div key={i} className={`flex ${t.role === "user" ? "justify-end" : "justify-start"}`}>
               <div
@@ -350,67 +365,88 @@ export function RadwaAssistant() {
               </div>
             </div>
           ))}
-          {busy && (
-            <div className="flex items-center gap-2 text-xs text-zinc-400">
-              <Loader2 size={14} className="animate-spin" /> Radwa is thinking… (a full analysis can take up to a minute)
+                {busy && (
+                  <div className="flex items-center gap-2 text-xs text-zinc-400">
+                    <Loader2 size={14} className="animate-spin" /> Radwa is thinking… (a full analysis can take up to a minute)
+                  </div>
+                )}
+              </div>
             </div>
           )}
+
+          {/* Docked bar */}
+          <div className="bg-white border border-zinc-200 rounded-2xl shadow-lg p-3">
+            {turns.length === 0 ? (
+              <div className="flex gap-2 mb-2.5 overflow-x-auto no-scrollbar">
+                {QUICK_ACTIONS.map((a) => (
+                  <button
+                    key={a.label}
+                    onClick={() => send(a.prompt, "analysis")}
+                    disabled={busy}
+                    className="text-xs border border-zinc-200 rounded-full px-3 py-1.5 text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 whitespace-nowrap shrink-0"
+                  >
+                    {a.label}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              !open && (
+                <button
+                  onClick={() => setOpen(true)}
+                  className="w-full flex items-center justify-between text-xs text-zinc-500 hover:text-zinc-800 mb-2.5 px-1"
+                >
+                  <span>Radwa · {turns.length} message{turns.length === 1 ? "" : "s"}{busy ? " · thinking…" : ""}</span>
+                  <ChevronUp size={16} />
+                </button>
+              )
+            )}
+
+            {error && <p className="text-xs text-red-500 mb-2 px-1">{error}</p>}
+
+            <div className="flex gap-2">
+              {voiceSupported && (
+                <button
+                  onClick={toggleMic}
+                  disabled={busy}
+                  className={`px-3 rounded-xl border transition-colors shrink-0 ${
+                    listening ? "bg-red-500 border-red-500 text-white animate-pulse" : "border-zinc-200 text-zinc-600 hover:bg-zinc-50"
+                  } disabled:opacity-40`}
+                  title={listening ? "Stop listening" : "Speak to Radwa"}
+                >
+                  {listening ? <Square size={16} /> : <Mic size={16} />}
+                </button>
+              )}
+              <input
+                value={input}
+                dir="auto"
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") send(input, "chat");
+                }}
+                onFocus={() => turns.length > 0 && setOpen(true)}
+                placeholder={listening ? "Listening… / بسمعك…" : "اسألي رضوى… · Ask Radwa about stock, sales, silver price…"}
+                className="flex-1 text-sm border border-zinc-200 rounded-xl px-4 py-2.5 focus:outline-none focus:border-zinc-400 min-w-0"
+              />
+              {voiceSupported && (
+                <button
+                  onClick={() => setLang(lang === "ar-EG" ? "en-US" : "ar-EG")}
+                  className="hidden sm:block text-[11px] border border-zinc-200 rounded-xl px-2.5 text-zinc-600 hover:bg-zinc-50 shrink-0"
+                  title="Language for voice input"
+                >
+                  {lang === "ar-EG" ? "عربي" : "EN"}
+                </button>
+              )}
+              <button
+                onClick={() => send(input, "chat")}
+                disabled={busy || !input.trim()}
+                className="px-4 py-2.5 bg-zinc-900 text-white rounded-xl hover:bg-zinc-700 disabled:opacity-40 transition-colors shrink-0"
+              >
+                {busy ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
+              </button>
+            </div>
+          </div>
         </div>
-      )}
-
-      {turns.length === 0 && (
-        <div className="flex flex-wrap gap-2 mb-3">
-          {QUICK_ACTIONS.map((a) => (
-            <button
-              key={a.label}
-              onClick={() => send(a.prompt, "analysis")}
-              disabled={busy}
-              className="text-xs border border-zinc-200 rounded-full px-3 py-1.5 text-zinc-700 hover:bg-zinc-50 disabled:opacity-40"
-            >
-              {a.label}
-            </button>
-          ))}
-        </div>
-      )}
-
-      {error && <p className="text-xs text-red-500 mb-2">{error}</p>}
-
-      <div className="flex gap-2">
-        {voiceSupported && (
-          <button
-            onClick={toggleMic}
-            disabled={busy}
-            className={`px-3 rounded-xl border transition-colors shrink-0 ${
-              listening ? "bg-red-500 border-red-500 text-white animate-pulse" : "border-zinc-200 text-zinc-600 hover:bg-zinc-50"
-            } disabled:opacity-40`}
-            title={listening ? "Stop listening" : "Speak to Radwa"}
-          >
-            {listening ? <Square size={16} /> : <Mic size={16} />}
-          </button>
-        )}
-        <input
-          value={input}
-          dir="auto"
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") send(input, "chat");
-          }}
-          placeholder={listening ? "Listening… / بسمعك…" : "e.g. كام قطعة في المخزن؟ · Profit this month?"}
-          className="flex-1 text-sm border border-zinc-200 rounded-xl px-4 py-2.5 focus:outline-none focus:border-zinc-400 min-w-0"
-        />
-        <button
-          onClick={() => send(input, "chat")}
-          disabled={busy || !input.trim()}
-          className="px-4 py-2.5 bg-zinc-900 text-white rounded-xl hover:bg-zinc-700 disabled:opacity-40 transition-colors shrink-0"
-        >
-          {busy ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
-        </button>
       </div>
-      {turns.length > 0 && (
-        <button onClick={() => { stopSpeaking(); setTurns([]); setError(null); conversationIdRef.current = newConversationId(); }} className="text-[11px] text-zinc-400 hover:text-zinc-600 mt-2">
-          New conversation
-        </button>
-      )}
-    </div>
+    </>
   );
 }

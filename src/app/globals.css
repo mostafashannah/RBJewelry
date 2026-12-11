@@ -41,3 +41,7 @@ body {
     border-color: var(--accent);
   }
 }
+
+/* Horizontal chip rows that scroll without a visible scrollbar */
+.no-scrollbar { scrollbar-width: none; }
+.no-scrollbar::-webkit-scrollbar { display: none; }

@@ -166,9 +166,6 @@ export default function DashboardPage() {
         </div>
       )}
 
-      {/* Radwa — AI assistant (text + voice) */}
-      <RadwaAssistant />
-
       {/* Quick links */}
       <div className="grid grid-cols-2 gap-3">
         {[
@@ -187,6 +184,8 @@ export default function DashboardPage() {
           </Link>
         ))}
       </div>
+      {/* Radwa — AI assistant, docked at the bottom of the screen */}
+      <RadwaAssistant />
     </div>
   );
 }
