@@ -48,18 +48,19 @@ function getRecognition(): Recognition | null {
 
 const isArabic = (text: string) => /[؀-ۿ]/.test(text);
 
-// Prefer an Egyptian Arabic voice, then any Arabic voice; English otherwise.
+// Browser fallback voice (used only when the Azure voice isn't configured):
+// prefer a female Egyptian voice, then any female Arabic voice, then any Arabic voice.
+const FEMALE_HINTS = /female|woman|salma|laila|layla|mariam|maryam|hoda|zeina|amira|nour|sara|google/i;
 function pickVoice(lang: Lang): SpeechSynthesisVoice | null {
   const voices = window.speechSynthesis?.getVoices() ?? [];
-  if (lang === "ar-EG") {
-    return (
-      voices.find((v) => v.lang === "ar-EG") ??
-      voices.find((v) => v.lang.startsWith("ar") && /egypt|مصر/i.test(v.name)) ??
-      voices.find((v) => v.lang.startsWith("ar")) ??
-      null
-    );
-  }
-  return voices.find((v) => v.lang === "en-US") ?? voices.find((v) => v.lang.startsWith("en")) ?? null;
+  const pool = voices.filter((v) => (lang === "ar-EG" ? v.lang.startsWith("ar") : v.lang.startsWith("en")));
+  return (
+    pool.find((v) => v.lang === lang && FEMALE_HINTS.test(v.name)) ??
+    pool.find((v) => FEMALE_HINTS.test(v.name)) ??
+    pool.find((v) => v.lang === lang) ??
+    pool[0] ??
+    null
+  );
 }
 
 export function RadwaAssistant() {
@@ -85,7 +86,20 @@ export function RadwaAssistant() {
     if (el) el.scrollTop = el.scrollHeight;
   }, [turns, busy]);
 
-  const speak = useCallback((text: string) => {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  // iPhones only allow audio that starts from a tap. Prime one audio element
+  // during the tap (mic / send) and reuse it for the reply that arrives later.
+  const unlockAudio = () => {
+    if (audioRef.current) return;
+    const a = new Audio("data:audio/mp3;base64,SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjU4Ljc2LjEwMAAAAAAAAAAAAAAA//tQxAADB8AhSmxhIIEVCSiJrDCQBTcu3UrAIwUdkRgQbFAZC1CQEwTJ9mjRvBA4UOLD8nKVOWfh+UlK3z/177OXrfOdKl7pyn3Xf//WreyTRUoAWgBgkOAGbZHBgG1OF6zM82DWbZaUmMBptgQhGjsyYqc9ae9XFz280948NMBWInljyzsNRFLPWdnZGWrddDsjK1unuSrVN9jJsK8KuQtQCtMBjCEtImISdNKJOopIpBFpNSMbIHCSRpRR5iakjTiyzLhchUUBwCgyKiweBv/7UsQbg8isVNoMPMjAAAA0gAAABEVFGmgqK////9bP/6XCykxBTUUzLjEwMKqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq");
+    a.play().catch(() => {});
+    audioRef.current = a;
+  };
+
+  // Radwa's voice: the Egyptian female neural voice from the server when it's
+  // configured, otherwise the browser's built-in voice.
+  const speakWithBrowser = useCallback((text: string) => {
     const synth = window.speechSynthesis;
     if (!synth) return;
     synth.cancel();
@@ -94,14 +108,42 @@ export function RadwaAssistant() {
     u.lang = l;
     const v = pickVoice(l);
     if (v) u.voice = v;
-    u.rate = 1;
+    u.pitch = 1.15;
     u.onstart = () => setSpeaking(true);
     u.onend = () => setSpeaking(false);
     u.onerror = () => setSpeaking(false);
     synth.speak(u);
   }, []);
 
+  const speak = useCallback(
+    async (text: string) => {
+      audioRef.current?.pause();
+      window.speechSynthesis?.cancel();
+      try {
+        setSpeaking(true);
+        const res = await fetch("/api/ai/tts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: text.slice(0, 3000) }),
+        });
+        if (!res.ok) throw new Error("tts unavailable");
+        const url = URL.createObjectURL(await res.blob());
+        const audio = audioRef.current ?? new Audio();
+        audioRef.current = audio;
+        audio.src = url;
+        audio.onended = () => { setSpeaking(false); URL.revokeObjectURL(url); };
+        audio.onerror = () => { setSpeaking(false); URL.revokeObjectURL(url); };
+        await audio.play();
+      } catch {
+        setSpeaking(false);
+        speakWithBrowser(text);
+      }
+    },
+    [speakWithBrowser],
+  );
+
   const stopSpeaking = () => {
+    audioRef.current?.pause();
     window.speechSynthesis?.cancel();
     setSpeaking(false);
   };
@@ -182,6 +224,7 @@ export function RadwaAssistant() {
     const rec = getRecognition();
     if (!rec) return;
     stopSpeaking();
+    unlockAudio();
     rec.lang = lang;
     rec.interimResults = true;
     rec.continuous = false;
@@ -282,7 +325,7 @@ export function RadwaAssistant() {
                 {t.role === "assistant" && (
                   <div className="flex items-center gap-3 mt-2">
                     <button
-                      onClick={() => (speaking ? stopSpeaking() : speak(t.content))}
+                      onClick={() => { if (speaking) { stopSpeaking(); } else { unlockAudio(); speak(t.content); } }}
                       className="text-zinc-400 hover:text-zinc-700"
                       title={speaking ? "Stop" : "Read aloud"}
                     >
