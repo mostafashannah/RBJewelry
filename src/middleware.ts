@@ -7,6 +7,7 @@ const PUBLIC_PATHS = [
   "/api/auth/logout",
   "/api/webhooks/",
   "/api/health",
+  "/api/reminders/run",
   "/manifest.json",
 ];
 

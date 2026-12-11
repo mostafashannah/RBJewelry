@@ -2,6 +2,7 @@ export const dynamic = "force-dynamic";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { ConversationStatus, Platform } from "@prisma/client";
+import { linksForConversations } from "@/lib/ai/owner-links";
 
 export async function GET(req: NextRequest) {
   try {
@@ -25,7 +26,10 @@ export async function GET(req: NextRequest) {
       db.conversation.count({ where }),
     ]);
 
-    return NextResponse.json({ conversations, total, page, pages: Math.ceil(total / limit) });
+    // Mark conversations that belong to a team member (their DMs go to Radwa)
+    const links = await linksForConversations(conversations).catch(() => ({} as Record<string, { userName: string }>));
+    const withLinks = conversations.map((c) => ({ ...c, ownerLink: links[c.id] ?? null }));
+    return NextResponse.json({ conversations: withLinks, total, page, pages: Math.ceil(total / limit) });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error("[inbox] GET failed:", msg);

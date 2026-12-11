@@ -5,6 +5,23 @@ import { ensureAiConfigSchema, resolveModel, REFUSAL_FALLBACK_MODEL } from "./mo
 import { getStockCatalogContext, CATEGORIES, MATERIALS } from "@/lib/inventory/catalog";
 import { getSilverQuote, getEgyptSilverPrices, SILVER_PURITY } from "@/lib/pricing/silver";
 import { listMemories, saveMemory, forgetMemory, recentHistory } from "./assistant-memory";
+import { createReminder, cancelReminder, remindersForUser } from "./reminders";
+
+// Cairo local "YYYY-MM-DDTHH:mm" → Date, using Egypt's offset on that date (DST-aware).
+function cairoLocalToDate(local: string): Date | null {
+  const m = local.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
+  if (!m) return null;
+  const asUtc = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
+  const tz = new Intl.DateTimeFormat("en-US", { timeZone: "Africa/Cairo", timeZoneName: "longOffset" })
+    .formatToParts(new Date(asUtc))
+    .find((p) => p.type === "timeZoneName")?.value ?? "GMT+02:00";
+  const o = tz.match(/([+-])(\d{2}):?(\d{2})?/);
+  const offsetMin = o ? (o[1] === "-" ? -1 : 1) * (+o[2] * 60 + +(o[3] ?? 0)) : 120;
+  return new Date(asUtc - offsetMin * 60 * 1000);
+}
+
+const cairoNow = () =>
+  new Date().toLocaleString("en-GB", { timeZone: "Africa/Cairo", weekday: "long", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
 
 // Radwa — the internal assistant on the dashboard. Answers the team's questions
 // about stock, finances, orders and products from live data, and explains how
@@ -13,7 +30,7 @@ import { listMemories, saveMemory, forgetMemory, recentHistory } from "./assista
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY! });
 
 export type AssistantTurn = { role: "user" | "assistant"; content: string };
-export type AssistantMode = "chat" | "voice" | "analysis";
+export type AssistantMode = "chat" | "voice" | "analysis" | "dm";
 
 export type StockDraftItem = {
   name: string;
@@ -74,6 +91,24 @@ const MEMORY_TOOLS: Anthropic.Tool[] = [
       },
       required: ["fact", "scope"],
     },
+  },
+  {
+    name: "set_reminder",
+    description:
+      "Schedule a reminder for this user, e.g. 'فكريني بكرة أبعت فلوس للورشة'. At that time you message them on their linked Instagram/Messenger account (shown on the dashboard if that isn't possible). Use when they ask to be reminded of something.",
+    input_schema: {
+      type: "object",
+      properties: {
+        text: { type: "string", description: "What to remind them of, in their language, e.g. 'تبعت فلوس للورشة'" },
+        due_cairo: { type: "string", description: "When, in Cairo local time, format YYYY-MM-DDTHH:mm. If they gave no time, use 10:00." },
+      },
+      required: ["text", "due_cairo"],
+    },
+  },
+  {
+    name: "cancel_reminder",
+    description: "Cancel one of this user's pending reminders (id from YOUR REMINDERS).",
+    input_schema: { type: "object", properties: { reminder_id: { type: "string" } }, required: ["reminder_id"] },
   },
   {
     name: "forget",
@@ -156,7 +191,7 @@ const APP_GUIDE = `HOW THE RB JEWELRY APP WORKS (use this to answer "how do I…
 
 function systemPrompt(businessContext: string, mode: AssistantMode, who: string, memory: string): string {
   const voice = mode === "voice";
-  const today = new Date().toLocaleDateString("en-GB", { timeZone: "Africa/Cairo", dateStyle: "full" });
+  const today = cairoNow();
   return `You are Radwa (رضوى), the internal assistant for the RB Jewelry team — an Egyptian handmade sterling silver jewelry brand. You talk to the owner and staff, not customers.
 
 You are talking to: ${who}. Call them by their name naturally (not in every sentence). If that's a generic label like "Admin" or "Staff" and YOUR MEMORY doesn't say what to call them, ask once what you should call them and remember it (personal); from then on use that name.
@@ -181,11 +216,13 @@ When asked for analysis, a review, suggestions, a plan, or "what's wrong", struc
 Look across everything: sales and best/worst sellers, margins (price vs cost), stock that isn't moving or is running out, expenses by category, cash and investments, order fulfilment and delivery, and what customers ask in the inbox (including questions the bot couldn't answer — those often point to missing info, products or policies).
 
 Language: reply in the language the user wrote or spoke in. For Arabic, use natural Egyptian Arabic (عامية مصرية). Amounts are in EGP.
-Today is ${today} (Cairo).
+Right now it is ${today} (Cairo time).
 ${
   voice
     ? `VOICE MODE: your reply will be read aloud. Write it to be spoken: 1–4 short sentences, no lists, no symbols, no markdown, no emojis, no tables. Say numbers the way a person would say them (e.g. "حوالي ١٢ ألف و٥٠٠ جنيه" / "about twelve and a half thousand pounds"). If the answer needs detail, give the headline and offer to show the details on screen.`
-    : mode === "analysis"
+    : mode === "dm"
+      ? `INSTAGRAM/MESSENGER DM: your reply is sent as a chat message to the owner's phone. Plain text only (no markdown, no **, no #, no tables), short and scannable — at most ~8 short lines; use "-" for simple lists. For stock drafts, list nothing yourself (the pieces are appended automatically) — just say you prepared them and that they reply "أكد" to add.`
+      : mode === "analysis"
       ? `Format: clear numbered sections with short bullet points ("-"), no markdown symbols like ** or #. Be thorough but tight.`
       : `Format for a small chat panel: short paragraphs or a short list; keep it scannable. Plain text, no markdown headings or tables.`
 }
@@ -212,13 +249,19 @@ export async function askAssistant(
     user ? listMemories(user.id).catch(() => []) : Promise.resolve([]),
     user ? recentHistory(user.id, options.conversationId).catch(() => "") : Promise.resolve(""),
   ]);
+  const reminders = user ? await remindersForUser(user.id).catch(() => []) : [];
   const memoryBlock = [
     "YOUR MEMORY (things you were told to remember — trust these; use the id to forget one):",
     memories.length
       ? memories.map((m) => `- [${m.id}] (${m.scope === "team" ? "team" : "personal"}${m.userName ? `, from ${m.userName}` : ""}) ${m.content}`).join("\n")
       : "- (nothing saved yet)",
+    reminders.length
+      ? `\nYOUR REMINDERS FOR THEM (pending):\n${reminders
+          .map((r) => `- [${r.id}] ${r.dueAt.toLocaleString("en-GB", { timeZone: "Africa/Cairo", dateStyle: "medium", timeStyle: "short" })}: ${r.text}${r.error ? ` (couldn't deliver: ${r.error} — mention it)` : ""}`)
+          .join("\n")}`
+      : "",
     past ? `\nYOUR EARLIER CONVERSATIONS WITH THEM (most recent last):\n${past}` : "",
-    `\nWhen they share something worth keeping (a preference, a business fact, a decision, a name) or say "remember…"/"افتكري…", call remember. When they say "forget…"/"انسي…", call forget. Briefly confirm what you saved.`,
+    `\nWhen they share something worth keeping (a preference, a business fact, a decision, a name) or say "remember…"/"افتكري…", call remember. When they say "forget…"/"انسي…", call forget. When they ask to be reminded ("فكريني…", "remind me…"), call set_reminder with the Cairo date and time, then confirm when you'll remind them. Briefly confirm what you saved.`,
   ].join("\n");
   const businessContext = [silver, business, customers, catalog].filter(Boolean).join("\n\n");
   const model = resolveModel(config?.model);
@@ -234,7 +277,7 @@ export async function askAssistant(
     // Real reasoning for business questions; a readable summary is shown on request.
     thinking: { type: "adaptive" as const, display: "summarized" as const },
     // Quick spoken answers stay fast; full analyses get deeper reasoning.
-    output_config: { effort: (mode === "voice" ? "low" : mode === "analysis" ? "high" : "medium") as "low" | "medium" | "high" },
+    output_config: { effort: (mode === "voice" || mode === "dm" ? "low" : mode === "analysis" ? "high" : "medium") as "low" | "medium" | "high" },
     system: systemPrompt(businessContext, mode, user?.name ?? "a team member", memoryBlock),
     messages,
   };
@@ -287,6 +330,17 @@ export async function askAssistant(
         } else if (b.name === "remember" && user && typeof input.fact === "string" && input.fact.trim()) {
           const saved = await saveMemory(user, input.fact, input.scope === "team" ? "team" : "personal");
           results.push({ type: "tool_result", tool_use_id: b.id, content: `Saved (id ${saved.id}).` });
+        } else if (b.name === "set_reminder" && user && typeof input.text === "string" && typeof input.due_cairo === "string") {
+          const due = cairoLocalToDate(input.due_cairo);
+          if (!due) {
+            results.push({ type: "tool_result", tool_use_id: b.id, content: "Invalid due_cairo; use YYYY-MM-DDTHH:mm.", is_error: true });
+          } else {
+            const r = await createReminder(user, input.text, due);
+            results.push({ type: "tool_result", tool_use_id: b.id, content: `Reminder set (id ${r.id}) for ${input.due_cairo} Cairo time.` });
+          }
+        } else if (b.name === "cancel_reminder" && user && typeof input.reminder_id === "string") {
+          const ok = await cancelReminder(user, input.reminder_id);
+          results.push({ type: "tool_result", tool_use_id: b.id, content: ok ? "Cancelled." : "Not found." });
         } else if (b.name === "forget" && user && typeof input.memory_id === "string") {
           const ok = await forgetMemory(user, input.memory_id);
           results.push({ type: "tool_result", tool_use_id: b.id, content: ok ? "Deleted." : "Not found, or it's someone else's personal memory." });

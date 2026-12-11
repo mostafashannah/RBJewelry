@@ -1,6 +1,7 @@
 "use client";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { formatDistanceToNow } from "date-fns";
+import { OwnerLinkButton } from "@/components/owner-link-button";
 import { Send, MessageCircle, RefreshCw, ArrowLeft } from "lucide-react";
 
 const InstagramIcon = () => (
@@ -29,6 +30,7 @@ interface Conversation {
   lastMessageAt: string;
   status: string;
   messages: Message[];
+  ownerLink?: { userId: string; userName: string } | null;
 }
 
 const platformIcon = (p: string) => {
@@ -184,9 +186,12 @@ export default function InboxPage() {
                 <div className="flex items-center justify-between mb-1">
                   <div className="flex items-center gap-2">
                     {platformIcon(conv.platform)}
-                    <span className="text-sm font-medium text-zinc-700 truncate max-w-[180px]">
+                    <span className="text-sm font-medium text-zinc-700 truncate max-w-[150px]">
                       {conv.displayName ?? conv.externalId}
                     </span>
+                    {conv.ownerLink && (
+                      <span className="text-[10px] bg-violet-50 text-violet-700 rounded-full px-1.5 py-0.5 shrink-0">Radwa</span>
+                    )}
                   </div>
                   {conv.unreadCount > 0 && (
                     <span className="text-xs bg-zinc-900 text-white rounded-full w-5 h-5 flex items-center justify-center shrink-0">
@@ -219,6 +224,14 @@ export default function InboxPage() {
               {selected.displayName ?? selected.externalId}
             </span>
             <span className="text-xs text-zinc-400 shrink-0">{platformLabel(selected.platform)}</span>
+            {!selected.platform.endsWith("_COMMENT") && (
+              <OwnerLinkButton
+                conversationId={selected.id}
+                onChange={(link) =>
+                  setConversations((prev) => prev.map((c) => (c.id === selected.id ? { ...c, ownerLink: link } : c)))
+                }
+              />
+            )}
           </div>
 
           <div ref={threadRef} className="flex-1 overflow-y-auto p-4 space-y-3">

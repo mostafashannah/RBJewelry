@@ -78,6 +78,16 @@ export function RadwaAssistant() {
   const [voiceSupported, setVoiceSupported] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState(true);
+  const [reminders, setReminders] = useState<{ id: string; text: string; dueAt: string }[]>([]);
+
+  // Reminders that are due but couldn't reach the user by DM.
+  useEffect(() => {
+    fetch("/api/ai/reminders").then((r) => (r.ok ? r.json() : { reminders: [] })).then((d) => setReminders(d.reminders ?? [])).catch(() => {});
+  }, []);
+  const dismissReminder = (id: string) => {
+    setReminders((prev) => prev.filter((r) => r.id !== id));
+    fetch(`/api/ai/reminders?id=${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {});
+  };
   const recRef = useRef<Recognition | null>(null);
   // Groups this conversation's messages in the admin's "Radwa chats" history.
   const conversationIdRef = useRef<string>(newConversationId());
@@ -376,6 +386,16 @@ export function RadwaAssistant() {
 
           {/* Docked bar */}
           <div className="bg-white border border-zinc-200 rounded-2xl shadow-lg p-3">
+            {reminders.length > 0 && (
+              <div className="mb-2.5 space-y-1.5">
+                {reminders.map((r) => (
+                  <div key={r.id} className="flex items-center justify-between gap-2 rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-900" dir="auto">
+                    <span>⏰ {r.text}</span>
+                    <button onClick={() => dismissReminder(r.id)} className="text-amber-700 hover:text-amber-900 shrink-0">Done</button>
+                  </div>
+                ))}
+              </div>
+            )}
             {turns.length === 0 ? (
               <div className="flex gap-2 mb-2.5 overflow-x-auto no-scrollbar">
                 {QUICK_ACTIONS.map((a) => (

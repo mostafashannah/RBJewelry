@@ -6,6 +6,8 @@ import { verifySocialFlowSignature } from "@/lib/socialflow/verify";
 import { socialFlowChannelToPlatform } from "@/lib/socialflow/channel";
 import { processInboundMessage } from "@/lib/ai/agent";
 import { sendPushNotification } from "@/lib/push";
+import { findOwnerLink } from "@/lib/ai/owner-links";
+import { handleOwnerMessage } from "@/lib/ai/owner-dm";
 
 interface SocialFlowThreadEntry {
   direction: "in" | "out";
@@ -120,6 +122,16 @@ export async function POST(req: NextRequest) {
   }
 
   if (newMessage) {
+    // A team member's own account (linked in the Inbox) talks to Radwa, not the customer bot.
+    const ownerLink = await findOwnerLink(platform, customerId).catch(() => null);
+    if (ownerLink) {
+      handleOwnerMessage(
+        { id: conversation.id, platform, externalId: customerId },
+        ownerLink,
+        { id: newMessage.id, body: newMessage.body },
+      ).catch(console.error);
+      return NextResponse.json({ ok: true });
+    }
     processInboundMessage(conversation.id, newMessage.id).catch(console.error);
     sendPushNotification("New message", newMessage.body, "/inbox").catch(() => {});
   }

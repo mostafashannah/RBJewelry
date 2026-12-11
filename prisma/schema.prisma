@@ -296,3 +296,33 @@ model AssistantMemory {
 
   @@index([userId])
 }
+
+// Instagram/Facebook/WhatsApp accounts of owners, linked so their DMs go to
+// Radwa (the internal assistant) instead of the customer bot.
+model OwnerLink {
+  id           String   @id @default(cuid())
+  platform     String
+  externalId   String
+  userId       String
+  userName     String
+  pendingDraft Json?
+  createdAt    DateTime @default(now())
+
+  @@unique([platform, externalId])
+}
+
+// Reminders Radwa was asked to send ("remind me tomorrow to …").
+model AssistantReminder {
+  id        String    @id @default(cuid())
+  userId    String
+  userName  String
+  text      String    @db.Text
+  dueAt     DateTime
+  sentAt    DateTime?
+  channel   String?
+  error     String?
+  createdAt DateTime  @default(now())
+
+  @@index([dueAt])
+  @@index([userId])
+}
