@@ -424,7 +424,7 @@ export function RadwaAssistant() {
                   if (e.key === "Enter") send(input, "chat");
                 }}
                 onFocus={() => turns.length > 0 && setOpen(true)}
-                placeholder={listening ? "Listening… / بسمعك…" : "اسألي رضوى… · Ask Radwa about stock, sales, silver price…"}
+                placeholder={listening ? "Listening… / بسمعك…" : "اسألي رضوى… · Ask Radwa"}
                 className="flex-1 text-sm border border-zinc-200 rounded-xl px-4 py-2.5 focus:outline-none focus:border-zinc-400 min-w-0"
               />
               {voiceSupported && (

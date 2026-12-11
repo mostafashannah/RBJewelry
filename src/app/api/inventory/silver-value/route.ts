@@ -2,10 +2,10 @@ export const dynamic = "force-dynamic";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 
-import { TROY_OZ_PER_GRAM, SILVER_PURITY, fetchSilverPrice, fetchUsdEgpRate } from "@/lib/pricing/silver";
+import { TROY_OZ_PER_GRAM, SILVER_PURITY, fetchSilverPrice, fetchUsdEgpRate, getEgyptSilverPrices } from "@/lib/pricing/silver";
 
 export async function GET() {
-  const [items, soldItems, pricePerOz, usdEgpRate] = await Promise.all([
+  const [items, soldItems, pricePerOz, usdEgpRate, egypt] = await Promise.all([
     db.inventoryItem.findMany({
       where: { status: "IN_STOCK", material: { contains: "Silver" } },
       select: { weightG: true, quantity: true, priceEGP: true },
@@ -16,6 +16,7 @@ export async function GET() {
     }),
     fetchSilverPrice(),
     fetchUsdEgpRate(),
+    getEgyptSilverPrices(),
   ]);
 
   const totalWeightG = items.reduce((s, i) => s + i.weightG * i.quantity, 0);
@@ -53,6 +54,9 @@ export async function GET() {
         }
       : null,
     usdEgpRate,
+    // Real Egyptian market price per gram (iSagha) — used for new items' metal cost
+    egypt: egypt ? { perGram999: egypt.perGram999, perGram925: egypt.perGram925, source: egypt.source } : null,
+    stockValueAtEgypt925EGP: egypt ? Math.round(totalWeightG * egypt.perGram925) : null,
     soldItems: soldItems.length,
     soldTotalWeightG: Math.round(soldTotalWeightG * 100) / 100,
     soldTotalCostEGP: Math.round(soldTotalCostEGP),

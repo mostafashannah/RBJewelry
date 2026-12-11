@@ -124,6 +124,7 @@ interface SilverData {
   totalItems: number; totalWeightG: number; pureSilverG: number;
   totalListingValueEGP: number;
   spot: { pricePerOzUSD: number; pricePerGramUSD: number; silverValueUSD: number } | null;
+  egypt?: { perGram999: number; perGram925: number; source: string } | null;
   usdEgpRate: number | null;
   soldItems: number; soldTotalWeightG: number; soldTotalCostEGP: number;
   soldTotalPriceEGP: number;
@@ -418,6 +419,23 @@ export default function InventoryPage() {
     const transportationCost = costSettings.transportation.fixed;
 
     const w = parseFloat(form.weightG);
+    // Real Egyptian 925 price (already includes the local premium — no markup)
+    const egypt925 = silver?.egypt?.perGram925;
+    if (w > 0 && egypt925) {
+      const metalCost = Math.round(w * egypt925);
+      const mfgCost = costSettings.manufacturing.mode === "percentage"
+        ? Math.round(metalCost * costSettings.manufacturing.pct / 100)
+        : Math.round(w * costSettings.manufacturing.perGram);
+      setForm((f) => ({
+        ...f,
+        metalCostEGP: String(metalCost),
+        manufacturingCostEGP: String(mfgCost),
+        platingCostEGP: String(platingCost),
+        packagingCostEGP: String(packagingCost),
+        transportationCostEGP: String(transportationCost),
+      }));
+      return;
+    }
     if (!w || w <= 0 || !silver?.spot) {
       // Plating/packaging/transportation don't need silver — always apply from settings
       setForm((f) => ({

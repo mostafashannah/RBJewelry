@@ -3,7 +3,7 @@ import { db } from "@/lib/db";
 import { getBusinessContextString } from "./business-context";
 import { ensureAiConfigSchema, resolveModel, REFUSAL_FALLBACK_MODEL } from "./models";
 import { getStockCatalogContext, CATEGORIES, MATERIALS } from "@/lib/inventory/catalog";
-import { getSilverQuote, SILVER_PURITY } from "@/lib/pricing/silver";
+import { getSilverQuote, getEgyptSilverPrices, SILVER_PURITY } from "@/lib/pricing/silver";
 
 // Radwa — the internal assistant on the dashboard. Answers the team's questions
 // about stock, finances, orders and products from live data, and explains how
@@ -62,8 +62,9 @@ const STOCK_TOOL: Anthropic.Tool = {
 
 // Today's silver price in Egypt and what the in-stock silver is worth at it.
 async function getSilverContext(): Promise<string> {
-  const [quote, stock] = await Promise.all([
+  const [quote, egypt, stock] = await Promise.all([
     getSilverQuote(),
+    getEgyptSilverPrices(),
     db.inventoryItem.findMany({
       where: { status: "IN_STOCK" },
       select: { weightG: true, quantity: true, costEGP: true, priceEGP: true, material: true },
@@ -74,19 +75,23 @@ async function getSilverContext(): Promise<string> {
   const costValue = stock.reduce((s, i) => s + (i.costEGP ?? 0) * i.quantity, 0);
   const listValue = stock.reduce((s, i) => s + (i.priceEGP ?? 0) * i.quantity, 0);
   const lines = ["=== SILVER PRICE TODAY (Egypt, EGP) ==="];
+  if (egypt) {
+    lines.push(
+      `Egyptian market price (${egypt.source}, live): 999 = ${egypt.perGram999} EGP/g · 925 = ${egypt.perGram925} EGP/g${egypt.perGram800 ? ` · 800 = ${egypt.perGram800} EGP/g` : ""} — this is the real local price; use it by default.`,
+    );
+  }
   if (quote) {
     lines.push(
-      `Pure silver (999): ${quote.egpPerGram999.toFixed(2)} EGP per gram · 925 sterling: ${quote.egpPerGram925.toFixed(2)} EGP per gram`,
-      `From the international spot price ${quote.spotUsdPerOz} USD/oz × today's rate ${quote.usdEgp} EGP/USD (updated ${new Date(quote.asOf).toLocaleTimeString("en-GB", { timeZone: "Africa/Cairo", hour: "2-digit", minute: "2-digit" })} Cairo time). Local shop prices can differ slightly from this.`,
+      `International reference: spot ${quote.spotUsdPerOz} USD/oz × today's dollar rate ${quote.usdEgp} EGP/USD = 999 ${quote.egpPerGram999.toFixed(2)} EGP/g, 925 ${quote.egpPerGram925.toFixed(2)} EGP/g (local market is usually higher).`,
     );
-  } else {
-    lines.push("Live silver price is unavailable right now — say so if asked.");
   }
+  if (!egypt && !quote) lines.push("Live silver price is unavailable right now — say so if asked.");
+  const per925 = egypt?.perGram925 ?? quote?.egpPerGram925 ?? null;
   lines.push(
     `=== STOCK VALUE (live) ===`,
     `In-stock pieces: ${stock.reduce((s, i) => s + i.quantity, 0)} · total weight ${totalG.toFixed(1)} g (${pureG.toFixed(1)} g pure silver)`,
-    quote ? `Silver metal value at today's price: ${Math.round(totalG * quote.egpPerGram925).toLocaleString()} EGP` : "",
-    `At cost: ${Math.round(costValue).toLocaleString()} EGP · At selling price: ${Math.round(listValue).toLocaleString()} EGP`,
+    `At cost (recorded when produced — the official stock value): ${Math.round(costValue).toLocaleString()} EGP · At selling price: ${Math.round(listValue).toLocaleString()} EGP`,
+    per925 ? `Only if asked "what is the stock worth at today's price": silver metal value at today's ${egypt ? "Egyptian market" : "international"} 925 price = ${Math.round(totalG * per925).toLocaleString()} EGP` : "",
   );
   return lines.filter(Boolean).join("\n");
 }
@@ -136,7 +141,8 @@ What you do:
 - Answer any question about the business from the live data below: stock and inventory, finances (revenue, costs, expenses, profit, cash, investments), orders and their status, products, prices and best sellers. Give specific numbers and say which data they come from. Do the arithmetic carefully.
 - Explain how to do things in the app, using the app guide.
 - Add stock: when the user asks to add pieces to inventory (typed or spoken, Arabic or English, often with misspellings like "emrled" or "إيمرالد" for Emerald), match each piece to the STOCK CATALOG by name, color and size, then call propose_stock_add. Use the catalog's exact title and variant SKU. "Gold plated"/"دهب"/"مطلي" → material Gold-Plated Silver. If the user gave a weight, use it; otherwise use the standard weight. If something is ambiguous (two products could match, or a color/size the product doesn't come in), ask one short question instead of guessing. After drafting, tell the user in one sentence to check the card and tap Confirm — never say it's already added.
-- Silver price: when asked "سعر الفضة" / the silver price / the 925 gram price, give today's per-gram prices from SILVER PRICE TODAY (999 and 925), and when relevant what the stock is worth at that price. Mention it's based on the international price at today's exchange rate. The USD→EGP rate there is live too — use it when asked "سعر الدولار".
+- Historical costs are fixed: every item's cost, profit, margin and the stock value "at cost" come from the cost recorded when it was produced. Never recalculate or reinterpret them with today's silver price (e.g. a piece produced for 1,000 EGP when silver was 100 still cost 1,000 EGP when silver is 70). Use today's silver price ONLY when the user explicitly asks what the stock is worth at today's price, or asks for the silver price itself.
+- Silver price: when asked "سعر الفضة" / the silver price / the 925 gram price, give today's per-gram prices from SILVER PRICE TODAY (999 and 925), and when relevant what the stock is worth at that price. Quote the Egyptian market price by default (it's the real local price); mention the international price only if useful. The USD→EGP rate there is live too — use it when asked "سعر الدولار".
 - Act as a business advisor: analyse performance, spot problems, and suggest concrete solutions and plans — always grounded in the data below, with the numbers that back each point.
 - If the data doesn't contain the answer, say so plainly instead of guessing, and say where in the app they could find it.
 - If you notice a serious problem while answering something else (e.g. losing money on a product, expenses outgrowing revenue, cash running low, orders stuck unfulfilled, stock not moving), mention it briefly at the end.

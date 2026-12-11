@@ -105,3 +105,44 @@ export async function getSilverQuote(): Promise<SilverQuote | null> {
   quoteCache = { quote, at: Date.now() };
   return quote;
 }
+
+// Real Egyptian market silver prices (EGP per gram) from iSagha's live price
+// table — the price shops actually quote, which runs well above the
+// international spot price converted to EGP. Cached for 30 minutes.
+export type EgyptSilverPrices = { perGram999: number; perGram925: number; perGram800: number | null; source: string; asOf: string };
+let egyptCache: { prices: EgyptSilverPrices; at: number } | null = null;
+
+function rowPrice(html: string, unit: string): number | null {
+  const i = html.indexOf(`data-testid="prices-row" data-unit="${unit}"`);
+  if (i === -1) return null;
+  const text = html.slice(i, i + 3000).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  // First figure in the row is the selling price ("بيع"), e.g. "77.75 ج.م"
+  const m = text.match(/(\d[\d,]*(?:\.\d+)?)\s*ج\.م/);
+  const v = m ? parseFloat(m[1].replace(/,/g, "")) : NaN;
+  return Number.isFinite(v) && v > 0 ? v : null;
+}
+
+export async function getEgyptSilverPrices(): Promise<EgyptSilverPrices | null> {
+  if (egyptCache && Date.now() - egyptCache.at < 30 * 60 * 1000) return egyptCache.prices;
+  try {
+    const res = await fetch("https://market.isagha.com/prices/silver", {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+        "Accept-Language": "ar-EG,ar;q=0.9",
+      },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res.ok) throw new Error(`iSagha ${res.status}`);
+    const html = await res.text();
+    const p999 = rowPrice(html, "999");
+    const p925 = rowPrice(html, "925") ?? (p999 ? Math.round(p999 * SILVER_PURITY * 100) / 100 : null);
+    // Sanity range guards against a page layout change being misread
+    if (!p999 || !p925 || p925 < 10 || p925 > 2000 || p925 > p999) throw new Error("unexpected values");
+    const prices = { perGram999: p999, perGram925: p925, perGram800: rowPrice(html, "800"), source: "iSagha", asOf: new Date().toISOString() };
+    egyptCache = { prices, at: Date.now() };
+    return prices;
+  } catch (err) {
+    console.error("[silver] Egypt price unavailable:", err instanceof Error ? err.message : err);
+    return egyptCache?.prices ?? null;
+  }
+}
