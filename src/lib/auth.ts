@@ -2,8 +2,12 @@ export type SessionUser = { id: string; role: "ADMIN" | "LIMITED"; exp?: number 
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
+// Bracket access on purpose: Next.js inlines `process.env.X` into the middleware
+// bundle at build time, so a secret changed after a build would make the
+// middleware and the login route disagree. This keeps it a runtime lookup.
 function secret(): string {
-  return process.env.NEXTAUTH_SECRET ?? process.env.ADMIN_PASSWORD ?? "rb-dev-secret";
+  const env = process.env;
+  return env["NEXTAUTH_SECRET"] ?? env["ADMIN_PASSWORD"] ?? "rb-dev-secret";
 }
 
 async function makeKey(usage: KeyUsage[]): Promise<CryptoKey> {
