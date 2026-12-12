@@ -326,3 +326,9 @@ model AssistantReminder {
   @@index([dueAt])
   @@index([userId])
 }
+
+// Orders already announced to admins, so an order is announced only once.
+model OrderAlert {
+  orderId   String   @id
+  createdAt DateTime @default(now())
+}

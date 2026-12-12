@@ -2,6 +2,7 @@ export const dynamic = "force-dynamic";
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { ensureShopifyWebhooks, syncRecentOrders, removeDuplicateOrders } from "@/lib/shopify/admin";
+import { announceMissedOrders } from "@/lib/ai/order-alerts";
 
 // Hit hourly by a cron job (one tiny request). It:
 // 1. Touches the database so the free Supabase project never goes idle and pauses.
@@ -39,6 +40,7 @@ export async function GET() {
     lastOrderSync = Date.now();
     try {
       report.recentOrdersSynced = await syncRecentOrders(3);
+      report.missedOrderAlerts = await announceMissedOrders();
     } catch (err) {
       report.recentOrdersSynced = { error: err instanceof Error ? err.message : String(err) };
       console.error("[health] recent order sync failed:", err);

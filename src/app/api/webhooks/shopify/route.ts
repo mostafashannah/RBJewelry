@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { verifyShopifyHmac } from "@/lib/shopify/webhook-verify";
 import { syncProductsToCache } from "@/lib/ai/product-context";
 import { syncOrderById } from "@/lib/shopify/admin";
+import { announceNewOrder } from "@/lib/ai/order-alerts";
 import { sendPushNotification } from "@/lib/push";
 
 interface ShopifyOrderPayload {
@@ -67,6 +68,10 @@ export async function POST(req: NextRequest) {
       : p.admin_graphql_api_id ?? `gid://shopify/Order/${p.id}`;
     try {
       await syncOrderById(orderGid);
+      // Radwa tells the admins about new orders, with stock availability.
+      if (topic === "orders/create") {
+        announceNewOrder(orderGid).catch((err) => console.error("[order-alert] failed:", err));
+      }
     } catch (err) {
       console.error(`[shopify webhook] could not sync ${orderGid}:`, err);
     }
