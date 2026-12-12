@@ -105,3 +105,106 @@ export async function announceMissedOrders(): Promise<number> {
   }
   return n;
 }
+
+// ─── Pending-order reminders ──────────────────────────────────────────────────
+// Once a day (daytime, Cairo), Radwa DMs admins a digest of orders that still
+// haven't shipped: after 3 days as a reminder, after 7 days (past the 5–7
+// business-day promise) as late. Each order is mentioned at most once a day.
+const REMIND_AFTER_DAYS = 3;
+const LATE_AFTER_DAYS = 7;
+const CLOSED_PAYMENT = ["VOIDED", "REFUNDED", "CANCELLED", "EXPIRED"];
+
+let pendingCol: Promise<void> | null = null;
+function ensurePendingColumn(): Promise<void> {
+  pendingCol ??= ensureOrderAlertTable()
+    .then(() => db.$executeRawUnsafe(`ALTER TABLE "OrderAlert" ADD COLUMN IF NOT EXISTS "lastPendingReminderAt" TIMESTAMP(3)`))
+    .then(() => undefined)
+    .catch((err) => {
+      pendingCol = null;
+      throw err;
+    });
+  return pendingCol;
+}
+
+function cairoHour(): number {
+  return Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Cairo", hour: "2-digit", hour12: false }).format(new Date()));
+}
+
+export async function remindPendingOrders(): Promise<number> {
+  const hour = cairoHour();
+  if (hour < 9 || hour >= 21) return 0;
+  await ensurePendingColumn();
+
+  const cutoff = new Date(Date.now() - REMIND_AFTER_DAYS * 24 * 60 * 60 * 1000);
+  const candidates = await db.shopifyOrderCache.findMany({
+    where: { createdAt: { lte: cutoff, gte: new Date(Date.now() - 60 * 24 * 60 * 60 * 1000) } },
+    orderBy: { createdAt: "asc" },
+    select: { id: true, orderNumber: true, status: true, fulfillmentStatus: true, createdAt: true, totalPrice: true, lineItemsJson: true },
+  });
+  const open = candidates.filter((o) => {
+    const [payment = "", fulfillment = ""] = o.status.toUpperCase().split(" / ");
+    if (CLOSED_PAYMENT.some((c) => payment.includes(c))) return false;
+    const f = (o.fulfillmentStatus ?? fulfillment).toUpperCase();
+    return !(f === "FULFILLED" || f === "RESTOCKED");
+  });
+  if (!open.length) return 0;
+
+  // Skip orders already mentioned in the last ~day.
+  const recent = await db.$queryRawUnsafe<{ orderId: string }[]>(
+    `SELECT "orderId" FROM "OrderAlert" WHERE "lastPendingReminderAt" > NOW() - INTERVAL '20 hours' AND "orderId" = ANY($1)`,
+    open.map((o) => o.id),
+  );
+  const skip = new Set(recent.map((r) => r.orderId));
+  const due = open.filter((o) => !skip.has(o.id));
+  if (!due.length) return 0;
+
+  const days = (d: Date) => Math.floor((Date.now() - d.getTime()) / (24 * 60 * 60 * 1000));
+  const lines = due.map((o) => {
+    const d = days(o.createdAt);
+    const li = (o.lineItemsJson ?? {}) as LineItems;
+    const who = li.customerName ? ` — ${li.customerName}` : "";
+    const pieces = (li.items ?? []).map((it) => `${it.title}${it.variantTitle ? ` (${it.variantTitle})` : ""}`).join("، ");
+    return `${d >= LATE_AFTER_DAYS ? "🔴 متأخر" : "⏳"} #${o.orderNumber}${who} — من ${d} يوم${pieces ? `\n   ${pieces}` : ""}`;
+  });
+  const late = due.filter((o) => days(o.createdAt) >= LATE_AFTER_DAYS).length;
+  const text = [
+    `⏳ رضوى بتفكرك: ${due.length} أوردر لسه متشحنوش${late ? ` (منهم ${late} متأخرين عن ميعاد الـ 5–7 أيام)` : ""}:`,
+    "",
+    ...lines,
+  ].join("\n");
+
+  const links = await adminLinks();
+  let delivered = 0;
+  for (const l of links) {
+    const conv = await db.conversation.findUnique({
+      where: { platform_externalId: { platform: l.platform as never, externalId: l.externalId } },
+      select: { id: true, platform: true, externalId: true },
+    });
+    if (!conv) continue;
+    try {
+      await sendOwnerMessage(conv, text);
+      delivered++;
+    } catch (err) {
+      console.error(`[pending-orders] couldn't DM ${l.userName}:`, err instanceof Error ? err.message : err);
+    }
+  }
+
+  // Not delivered by DM → show on the dashboard chat bar for the admins.
+  if (!delivered) {
+    const { createReminder } = await import("./reminders");
+    const adminIds = new Set(["admin", ...(await db.user.findMany({ where: { role: "ADMIN" }, select: { id: true } })).map((u) => u.id)]);
+    for (const id of Array.from(adminIds)) {
+      const r = await createReminder({ id, name: id === "admin" ? "Admin" : "Admin" }, text.slice(0, 500), new Date());
+      await db.assistantReminder.update({ where: { id: r.id }, data: { error: "Couldn't DM — shown on dashboard" } });
+    }
+  }
+
+  for (const o of due) {
+    await db.$executeRawUnsafe(
+      `INSERT INTO "OrderAlert" ("orderId", "lastPendingReminderAt") VALUES ($1, NOW())
+       ON CONFLICT ("orderId") DO UPDATE SET "lastPendingReminderAt" = NOW()`,
+      o.id,
+    );
+  }
+  return due.length;
+}
