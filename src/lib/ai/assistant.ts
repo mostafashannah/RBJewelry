@@ -7,6 +7,36 @@ import { getSilverQuote, getEgyptSilverPrices, SILVER_PURITY } from "@/lib/prici
 import { listMemories, saveMemory, forgetMemory, recentHistory } from "./assistant-memory";
 import { createReminder, cancelReminder, remindersForUser } from "./reminders";
 import { EXPENSE_CATEGORIES, financeEntriesSchema, type FinanceEntry } from "@/lib/finance/save-finance";
+import { fetchOrderDetail } from "@/lib/shopify/admin";
+
+// Full details of one Shopify order (address, contact, payment, tracking),
+// looked up live when Radwa needs more than the order summaries she has.
+async function orderDetailsFor(orderNumber: string): Promise<string> {
+  const num = orderNumber.replace(/[^0-9]/g, "");
+  const row = await db.shopifyOrderCache.findFirst({ where: { orderNumber: num }, select: { id: true } });
+  if (!row) return `No order #${num} found.`;
+  const d = await fetchOrderDetail(row.id.replace("gid://shopify/Order/", ""));
+  const a = d.shippingAddress;
+  return JSON.stringify({
+    order: d.name,
+    created: d.createdAt,
+    payment: d.financialStatus,
+    fulfillment: d.fulfillmentStatus,
+    total: `${d.total} ${d.currency}`,
+    shippingFee: d.shipping,
+    discounts: d.discounts,
+    discountCodes: d.discountCodes,
+    customer: { email: d.email, phone: d.phone },
+    shippingAddress: a
+      ? { name: a.name, address: [a.address1, a.address2].filter(Boolean).join(", "), city: a.city, governorate: a.province, country: a.country, phone: a.phone }
+      : null,
+    items: d.lineItems.map((li) => ({ title: li.title, variant: li.variantTitle, sku: li.sku, qty: li.quantity, price: li.unitPrice })),
+    paymentMethods: d.transactions.map((t) => `${t.gateway} ${t.kind} ${t.status} ${t.amount}`),
+    tracking: d.fulfillments.map((f) => ({ status: f.status, company: f.company, number: f.trackingNumber, url: f.trackingUrl })),
+    note: d.note,
+    tags: d.tags,
+  });
+}
 
 // Cairo local "YYYY-MM-DDTHH:mm" → Date, using Egypt's offset on that date (DST-aware).
 export function cairoLocalToDate(local: string): Date | null {
@@ -106,6 +136,13 @@ const FINANCE_TOOL: Anthropic.Tool = {
     },
     required: ["entries"],
   },
+};
+
+const ORDER_TOOL: Anthropic.Tool = {
+  name: "get_order_details",
+  description:
+    "Look up one Shopify order live: shipping address, city/governorate, customer phone and email, payment method and status, shipping fee, discount codes, tracking, order note and tags. Use when asked about an order's address, contact, payment or anything not in the order summaries.",
+  input_schema: { type: "object", properties: { order_number: { type: "string", description: "e.g. 1072" } }, required: ["order_number"] },
 };
 
 const MEMORY_TOOLS: Anthropic.Tool[] = [
@@ -231,6 +268,7 @@ ${memory}
 What you do:
 - Answer any question about the business from the live data below: stock and inventory, finances (revenue, costs, expenses, profit, cash, investments), orders and their status, products, prices and best sellers. Give specific numbers and say which data they come from. Do the arithmetic carefully.
 - Explain how to do things in the app, using the app guide.
+- Order details: the order list in your data has summaries only. For an order's delivery address, phone, email, payment method, tracking or notes, call get_order_details — never tell the user you don't have it.
 - Record money: when the user asks to add an expense or a shareholder investment (e.g. "add 10000 from mostafa paid as ads"), call propose_finance_entries; after drafting, tell them to confirm — never say it's saved.
 - Add stock: when the user asks to add pieces to inventory (typed or spoken, Arabic or English, often with misspellings like "emrled" or "إيمرالد" for Emerald), match each piece to the STOCK CATALOG by name, color and size, then call propose_stock_add. Use the catalog's exact title and variant SKU. "Gold plated"/"دهب"/"مطلي" → material Gold-Plated Silver. If the user gave a weight, use it; otherwise use the standard weight. If something is ambiguous (two products could match, or a color/size the product doesn't come in), ask one short question instead of guessing. After drafting, tell the user in one sentence to check the card and tap Confirm — never say it's already added.
 - Historical costs are fixed: every item's cost, profit, margin and the stock value "at cost" come from the cost recorded when it was produced. Never recalculate or reinterpret them with today's silver price (e.g. a piece produced for 1,000 EGP when silver was 100 still cost 1,000 EGP when silver is 70). Use today's silver price ONLY when the user explicitly asks what the stock is worth at today's price, or asks for the silver price itself.
@@ -313,7 +351,7 @@ export async function askAssistant(
     messages,
   };
 
-  const tools = user ? [STOCK_TOOL, FINANCE_TOOL, ...MEMORY_TOOLS] : [STOCK_TOOL, FINANCE_TOOL];
+  const tools = user ? [STOCK_TOOL, FINANCE_TOOL, ORDER_TOOL, ...MEMORY_TOOLS] : [STOCK_TOOL, FINANCE_TOOL, ORDER_TOOL];
   const create = async (msgs: Anthropic.MessageParam[]) => {
     const body = { ...request, messages: msgs, tools, tool_choice: { type: "auto" as const } };
     let r = await anthropic.messages.create(body as Anthropic.MessageCreateParamsNonStreaming);
@@ -359,6 +397,8 @@ export async function askAssistant(
             notes: it.notes ? String(it.notes) : null,
           }));
           results.push({ type: "tool_result", tool_use_id: b.id, content: "Draft shown to the user on a confirmation card. Nothing is saved until they tap Confirm." });
+        } else if (b.name === "get_order_details" && typeof input.order_number === "string") {
+          results.push({ type: "tool_result", tool_use_id: b.id, content: await orderDetailsFor(input.order_number) });
         } else if (b.name === "propose_finance_entries") {
           const parsed = financeEntriesSchema.safeParse(input.entries);
           if (parsed.success) {

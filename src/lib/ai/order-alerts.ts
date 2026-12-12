@@ -3,6 +3,7 @@ import { checkAvailability } from "@/lib/inventory/availability";
 import { ensureOwnerLinkTables } from "./owner-links";
 import { sendOwnerMessage } from "./owner-dm";
 import { sendPushNotification } from "@/lib/push";
+import { fetchOrderDetail } from "@/lib/shopify/admin";
 
 // When a new Shopify order arrives, Radwa DMs every admin who linked their
 // Instagram/Messenger account: the order, and whether each piece is in stock.
@@ -42,15 +43,24 @@ async function buildOrderMessage(orderId: string): Promise<string | null> {
   });
 
   const customer = [li.customerName, order.customerPhone].filter(Boolean).join(" — ");
+  let address = "";
+  try {
+    const a = (await fetchOrderDetail(order.id.replace("gid://shopify/Order/", ""))).shippingAddress;
+    if (a) address = [a.address1, a.address2, a.city, a.province].filter(Boolean).join("، ");
+  } catch {
+    /* address is a nice-to-have */
+  }
   return [
     `🛍️ أوردر جديد #${order.orderNumber}`,
     customer ? `العميل: ${customer}` : "",
+    address ? `العنوان: ${address}` : "",
     `الإجمالي: ${Math.round(order.totalPrice).toLocaleString()} ${order.currency} (${order.status})`,
-    "",
+    "\u0000",
     "القطع:",
     ...(lines.length ? lines : ["- (مفيش تفاصيل للقطع)"]),
   ]
-    .filter((l, i) => l !== "" || i === 3)
+    .filter((l) => l !== "")
+    .map((l) => (l === "\u0000" ? "" : l)) // keep the one intended blank line
     .join("\n");
 }
 
