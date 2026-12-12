@@ -700,7 +700,7 @@ const ORDER_DETAIL_QUERY = `
       shippingAddress {
         firstName lastName address1 address2 city province country zip phone
       }
-      customer { email phone firstName lastName }
+      customer { firstName lastName defaultEmailAddress { emailAddress } defaultPhoneNumber { phoneNumber } }
       lineItems(first: 50) {
         edges {
           node {
@@ -723,7 +723,7 @@ const ORDER_DETAIL_QUERY = `
         status
         amountSet { shopMoney { amount } }
       }
-      discountCodes { code }
+      discountCodes
     }
   }
 `;
@@ -753,7 +753,11 @@ export async function fetchOrderDetail(numericId: string): Promise<OrderDetail> 
         city: string | null; province: string | null;
         country: string | null; zip: string | null; phone: string | null;
       } | null;
-      customer: { email: string | null; phone: string | null; firstName: string; lastName: string } | null;
+      customer: {
+        firstName: string; lastName: string;
+        defaultEmailAddress: { emailAddress: string | null } | null;
+        defaultPhoneNumber: { phoneNumber: string | null } | null;
+      } | null;
       lineItems: {
         edges: {
           node: {
@@ -776,7 +780,7 @@ export async function fetchOrderDetail(numericId: string): Promise<OrderDetail> 
         status: string;
         amountSet: { shopMoney: { amount: string } };
       }[];
-      discountCodes: { code: string }[];
+      discountCodes: string[];
     } | null;
   }>(ORDER_DETAIL_QUERY, { id: gid });
 
@@ -789,8 +793,8 @@ export async function fetchOrderDetail(numericId: string): Promise<OrderDetail> 
   return {
     id: node.id,
     name: node.name,
-    email: node.email ?? node.customer?.email ?? null,
-    phone: node.phone ?? node.customer?.phone ?? null,
+    email: node.email ?? node.customer?.defaultEmailAddress?.emailAddress ?? null,
+    phone: node.phone ?? node.customer?.defaultPhoneNumber?.phoneNumber ?? null,
     createdAt: node.createdAt,
     note: node.note ?? null,
     tags: node.tags,
@@ -847,7 +851,7 @@ export async function fetchOrderDetail(numericId: string): Promise<OrderDetail> 
         status: t.status,
         amount: t.amountSet.shopMoney.amount,
       })),
-    discountCodes: node.discountCodes.map((dc) => dc.code),
+    discountCodes: node.discountCodes ?? [],
   };
 }
 
