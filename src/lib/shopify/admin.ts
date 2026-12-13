@@ -700,7 +700,6 @@ const ORDER_DETAIL_QUERY = `
       shippingAddress {
         firstName lastName address1 address2 city province country zip phone
       }
-      customer { firstName lastName defaultEmailAddress { emailAddress } defaultPhoneNumber { phoneNumber } }
       lineItems(first: 50) {
         edges {
           node {
@@ -753,11 +752,6 @@ export async function fetchOrderDetail(numericId: string): Promise<OrderDetail> 
         city: string | null; province: string | null;
         country: string | null; zip: string | null; phone: string | null;
       } | null;
-      customer: {
-        firstName: string; lastName: string;
-        defaultEmailAddress: { emailAddress: string | null } | null;
-        defaultPhoneNumber: { phoneNumber: string | null } | null;
-      } | null;
       lineItems: {
         edges: {
           node: {
@@ -793,8 +787,8 @@ export async function fetchOrderDetail(numericId: string): Promise<OrderDetail> 
   return {
     id: node.id,
     name: node.name,
-    email: node.email ?? node.customer?.defaultEmailAddress?.emailAddress ?? null,
-    phone: node.phone ?? node.customer?.defaultPhoneNumber?.phoneNumber ?? null,
+    email: node.email ?? null,
+    phone: node.phone ?? node.shippingAddress?.phone ?? null,
     createdAt: node.createdAt,
     note: node.note ?? null,
     tags: node.tags,
