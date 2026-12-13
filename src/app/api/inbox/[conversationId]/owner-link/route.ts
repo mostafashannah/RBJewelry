@@ -17,7 +17,8 @@ async function teamMembers() {
   return [{ id: "admin", name: "Admin (owner login)" }, ...users.map((u) => ({ id: u.id, name: u.name || u.email }))];
 }
 
-export async function GET(req: NextRequest, { params }: { params: { conversationId: string } }) {
+export async function GET(req: NextRequest, { params: paramsPromise }: { params: Promise<{ conversationId: string }> }) {
+  const params = await paramsPromise;
   if (!(await requireAdmin(req))) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   const conv = await db.conversation.findUnique({ where: { id: params.conversationId }, select: { id: true, platform: true, externalId: true } });
   if (!conv) return NextResponse.json({ error: "Not found" }, { status: 404 });
@@ -27,7 +28,8 @@ export async function GET(req: NextRequest, { params }: { params: { conversation
 
 const body = z.object({ userId: z.string().min(1), name: z.string().min(1).max(80).optional() });
 
-export async function POST(req: NextRequest, { params }: { params: { conversationId: string } }) {
+export async function POST(req: NextRequest, { params: paramsPromise }: { params: Promise<{ conversationId: string }> }) {
+  const params = await paramsPromise;
   if (!(await requireAdmin(req))) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   const parsed = body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "Invalid body" }, { status: 400 });
@@ -38,7 +40,8 @@ export async function POST(req: NextRequest, { params }: { params: { conversatio
   return NextResponse.json({ link: { userId: link.userId, userName: link.userName } });
 }
 
-export async function DELETE(req: NextRequest, { params }: { params: { conversationId: string } }) {
+export async function DELETE(req: NextRequest, { params: paramsPromise }: { params: Promise<{ conversationId: string }> }) {
+  const params = await paramsPromise;
   if (!(await requireAdmin(req))) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   await unlinkConversation(params.conversationId);
   return NextResponse.json({ ok: true });

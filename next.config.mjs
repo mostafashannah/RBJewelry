@@ -1,10 +1,8 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  experimental: {
-    // Load these as normal node packages: bundling the `ws` WebSocket library
-    // breaks it ("t.mask is not a function"), which Radwa's voice relies on.
-    serverComponentsExternalPackages: ["msedge-tts", "ws"],
-  },
+  // Load these as normal node packages: bundling the `ws` WebSocket library
+  // breaks it ("t.mask is not a function"), which Radwa's voice relies on.
+  serverExternalPackages: ["msedge-tts", "ws"],
   images: {
     // Serve product photos straight from Shopify's CDN. The built-in optimizer
     // would download and re-encode every image on this server (heavy CPU, RAM
